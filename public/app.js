@@ -1102,6 +1102,17 @@
     $('inquiry-regnr').value = state.regnr || '';
     var a = data && data.anbefaling;
     if (!a) {
+      // Tuning (#91-måling): matcheren holder tilbake anbefalingen når flere
+      // varianter er likeverdige eller året mangler — i stedet for å gjette
+      // (før: billigste variant). Nevn utstyrsspørsmålene som skiller
+      // variantene, slik at kunden kan svare i henvendelsen.
+      var spm = (data && Array.isArray(data.sporsmaal)) ? data.sporsmaal : [];
+      if (spm.length) {
+        var spmTekst = { sensor: 'regnsensor', antenne: 'antenne i frontruten', oppvarmet: 'varmetråder i frontruten', hud: 'head-up display', kamera: 'kamera bak speilet' };
+        var spmListe = spm.map(function (k) { return spmTekst[k] || k; }).join(' / ');
+        tomtVis('Vi trenger ett svar til', 'Flere glassvarianter kan passe bilen. Sjekk om bilen har ' + spmListe + ' — eller send en forespørsel, så kontrollerer vi riktig glass og gir deg et tilbud.');
+        return;
+      }
       tomtVis('Vi kontrollerer frontruten manuelt', 'Vi fant ingen sikker variant ut fra svarene dine. Send en forespørsel, så kontrollerer vi riktig glass og gir deg et tilbud.');
       return;
     }

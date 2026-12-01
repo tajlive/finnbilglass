@@ -2,6 +2,9 @@
  *  Kjede: bil {merke, modell, aar, profil} → D1-kandidater (katalogkode-utvidelse)
  *         → eurokode-dekoder + årstall → score → riktig glass.
  *  Verifisert: SU18018 (VW T5 2003, sensor+antenne, ikke coated) → 2525GYA 9 980 kr.
+ *  Tuning (#91-måling 2026-12-01): en enkelt anbefaling gis kun når toppen
+ *  skiller seg ut OG året er kjent — ellers holdes anbefalingen tilbake og
+ *  utstyrsspørsmålene som skiller variantene returneres (se velgAnbefaling).
  */
 import { dekodeEurokode, katalogKode } from './eurokode-dekoder';
 import { parseAar, matcherAar, type AarIntervall } from './aar-parser';
@@ -36,12 +39,98 @@ export interface Kandidat {
   eurokode: string | null;
 }
 
-interface Vurdert {
+export interface Vurdert {
   vare: Kandidat;
   score: number;
   feil: string[];
   dek: ReturnType<typeof dekodeEurokode>;
   aar: AarIntervall | null;
+}
+
+// ── Tuning (#91-måling 2026-12-01) ──────────────────────────────────────────
+// Autoglass-varenr (Kandidat.varenr) er scancoder, ikke SKU/varenr i
+// Eurocode-forstand — se #91. Ingen omdøping her, kun presis terminologi
+// i nye kommentarer.
+
+/** Ikke-frontrute-keywords — SAMME liste som resolverens IKKE_FRONTRUTE
+ *  (src/vin-resolver.ts) og scripts/gt-generator.mjs. Duplisert her (ikke
+ *  importert) fordi vin-resolver.ts importerer fra matcher.ts (sirkulær
+ *  import). Hold listene synkronisert. Ordgrense-lookaround forhindrer
+ *  substring-falske positiver: «VENT» må IKKE treffe «VENTURE»/«VENTO»,
+ *  «HATCH» må IKKE treffe «HATCHBACK». */
+const IKKE_FRONTRUTE = ['DØRRUTE', 'DORRUTE', 'SIDERUTE', 'SIDORUTE', 'SIDORUTA', 'SIDERUTA', 'BAKRUTE', 'BAGRUTE',
+  'BACKLITE', 'SUNROOF', 'SOLTAK', 'HATCH', 'TAKLUKE', 'TAKRUTE', 'PANORAMA', 'REAR', 'QUARTER', 'VENT',
+  'PYNTELIST', 'GUMMILIST', 'KLIPS', 'PAKNING'];
+const IKKE_FRONTRUTE_RE = new RegExp(`(?<![A-ZÆØÅ0-9])(${IKKE_FRONTRUTE.join('|')})(?![A-ZÆØÅ0-9])`);
+
+/** True når varenavnet inneholder et klart ikke-frontrute-signal (takglass,
+ *  pakning, bak/side/dør/ventil). En soltak-pakning med frontrute-dekodet
+ *  eurokode passerte før dette filteret (RJ88139: 8611GZPS5, pris NULL). */
+export function erIkkeFrontruteNavn(varenavn: string | null): boolean {
+  return IKKE_FRONTRUTE_RE.test((varenavn ?? '').toUpperCase());
+}
+
+/** Sortering av vurderte kandidater (tuning #91-måling):
+ *  1. score synkende.
+ *  2. pris stigende, NULL-pris SIST (NULL sorteres først i SQLite
+ *     ORDER BY pris og ville ellers vunnet lik score).
+ *  3. eurokode stigende (deterministisk rekkefølge, aldri tilfeldig). */
+export function sammenlignVurdert(a: Vurdert, b: Vurdert): number {
+  if (b.score !== a.score) return b.score - a.score;
+  const pa = a.vare.pris;
+  const pb = b.vare.pris;
+  if (pa == null && pb == null) {
+    // fall through til eurokode
+  } else if (pa == null) return 1;
+  else if (pb == null) return -1;
+  else if (pa !== pb) return pa - pb;
+  return (a.vare.eurokode ?? a.vare.varenr).localeCompare(b.vare.eurokode ?? b.vare.varenr);
+}
+
+export type AnbefalingGrunn = 'ingen-kandidater' | 'mangler-aar' | 'flere-likeverdige' | null;
+
+/** Velg én anbefaling — eller ingen (fail-closed, #91-måling 2026-12-01).
+ *  En enkelt anbefaling gis KUN når toppen skiller seg ut OG året er kjent
+ *  (eller det finnes bare én kandidat i det hele tatt):
+ *  - ukjent år + >1 kandidat → null ('mangler-aar'): uten år er
+ *    kandidatsettet 5–10× for stort til at én anbefaling er meningsfull.
+ *  - delt toppscore → null ('flere-likeverdige'): lik score må aldri
+ *    avgjøres av pris — billigste variant vant før (feil i 4/5 fasitbiler).
+ *  Returnerer også de likeverdige toppkandidatene, slik at flyten kan stille
+ *  utstyrsspørsmålene som skiller dem i stedet for å gjette. */
+export function velgAnbefaling(vurdert: Vurdert[], aar: number | null | undefined): {
+  anbefaling: Vurdert | null;
+  grunn: Exclude<AnbefalingGrunn, null> | null;
+  likeverdige: Vurdert[];
+} {
+  if (!vurdert.length) return { anbefaling: null, grunn: 'ingen-kandidater', likeverdige: [] };
+  if (vurdert.length === 1) return { anbefaling: vurdert[0], grunn: null, likeverdige: [] };
+  if (aar == null) return { anbefaling: null, grunn: 'mangler-aar', likeverdige: [] };
+  const toppScore = vurdert[0].score;
+  const likeverdige = vurdert.filter((v) => v.score === toppScore);
+  if (likeverdige.length > 1) return { anbefaling: null, grunn: 'flere-likeverdige', likeverdige };
+  return { anbefaling: vurdert[0], grunn: null, likeverdige: [] };
+}
+
+/** GlassAttributes-nøkkel → utstyrsspørsmål-nøkkel (samme språk som
+ *  resolverens `sporsmaal`, slik at frontendens SPM_DEF kan stille dem).
+ *  'acoustic' har ingen kunde-spørsmål i SPM_DEF — beholdes i
+ *  missingAttributes for manuell kontroll. */
+const SPORSMAAL_MAP: Record<string, string> = {
+  rainLightSensor: 'sensor',
+  antenna: 'antenne',
+  heating: 'oppvarmet',
+  hud: 'hud',
+  cameraBracket: 'kamera',
+};
+
+export function sporsmaalForAttributter(attributter: string[]): string[] {
+  const ut: string[] = [];
+  for (const a of attributter) {
+    const spm = SPORSMAAL_MAP[a];
+    if (spm && !ut.includes(spm)) ut.push(spm);
+  }
+  return ut;
 }
 
 // --- varenavn → ekstra attributter (Autoglass sine forkortelser) ---
@@ -250,7 +339,7 @@ export async function matchFrontrute(env: { FINNBILGLASS_DB: D1Database }, bil: 
   const seedSql = `SELECT varenr, varenavn, kommentar, pris, eurokode, alias_av, rad_type
     FROM glass_prisliste
     WHERE rad_type='glass' AND ${frontGlob} AND ${likePrim} AND (${likeSek})
-    ORDER BY pris`;
+    ORDER BY pris IS NULL, pris`; // NULL-pris sist (tuning #91-måling): NULL sorteres først i SQLite og ville vunnet lik score
   const seed = await env.FINNBILGLASS_DB.prepare(seedSql)
     .bind(...primParams, ...sekParams)
     .all<Kandidat>();
@@ -308,15 +397,19 @@ export async function matchFrontrute(env: { FINNBILGLASS_DB: D1Database }, bil: 
   const front = [...sett.values()].filter((r) => {
     const dek = dekodeEurokode(r.eurokode);
     const erTrim = TRIM_RE.test(r.varenavn ?? '') || TRIM_VARENR_RE.test((r.varenr ?? '').toUpperCase());
-    return !erTrim && (dek.posisjon === 'frontrute' || /FRONT/.test(r.varenavn ?? ''));
+    // Tuning (#91-måling): resolverens IKKE_FRONTRUTE-nøkkelord (takglass,
+    // pakning, bak/side/dør) — samme guard som erFrontrute i vin-resolver.ts.
+    if (erTrim || erIkkeFrontruteNavn(r.varenavn)) return false;
+    return dek.posisjon === 'frontrute' || /FRONT/.test(r.varenavn ?? '');
   });
   const kandidater = bil.aar != null ? front.filter((r) => matcherAar(parseAar(r.varenavn), bil.aar)) : front;
 
-  // Steg 6: score
+  // Steg 6: score. Tuning (#91-måling): lik score avgjøres aldri av pris
+  // alene — se sammenlignVurdert (score desc, pris asc NULL sist, eurokode).
   const profil = bil.profil ?? {};
   const vurdert = kandidater
     .map((r) => scoreKandidat(r, profil, bil.aar))
-    .sort((a, b) => b.score - a.score);
+    .sort(sammenlignVurdert);
 
   // Steg 7: pinpoint — ETT entydig treff når toppen er feilfri og skiller seg klart ut.
   const topp = vurdert[0];
@@ -359,32 +452,51 @@ export async function matchFrontrute(env: { FINNBILGLASS_DB: D1Database }, bil: 
   const konflikter = candidateSkus.length ? attributkonflikter(candidateSkus, bevisProfil) : [];
   const approval: ApprovalVurdering = approvalPolicy(candidateSkus, overrideTreff.hasVerifiedCatalogRule, konflikter);
 
+  // Steg 10 (tuning #91-måling): velg én anbefaling — eller ingen.
+  // Anbefalingen tas fra vurdertFinale (listen som overlevde attributt-
+  // filteret i steg 8b), aldri fra en kandidat som er eliminert der.
+  const valg = velgAnbefaling(vurdertFinale, bil.aar);
+  // Utstyrsspørsmålene som skiller de likeverdige toppkandidatene (eller hele
+  // kandidatsettet når året mangler) — samme språk som resolverens `sporsmaal`,
+  // slik at frontendens SPM_DEF kan stille dem før en anbefaling gis.
+  const sporsmaal = valg.grunn === 'flere-likeverdige'
+    ? sporsmaalForAttributter(skillendeAttributter(candidateSkus.slice(0, valg.likeverdige.length)))
+    : valg.grunn === 'mangler-aar'
+      ? sporsmaalForAttributter(missingAttributes)
+      : [];
+  const anbefalingSvar = valg.anbefaling ? {
+    varenr: valg.anbefaling.vare.varenr,
+    varenavn: valg.anbefaling.vare.varenavn,
+    pris: tierPris(valg.anbefaling.vare.pris),
+    listepris: valg.anbefaling.vare.pris,
+    eurokode: valg.anbefaling.vare.eurokode,
+    score: valg.anbefaling.score,
+    feil: valg.anbefaling.feil,
+    egenskaper: valg.anbefaling.dek.egenskaper,
+    fargetone: valg.anbefaling.dek.fargetone,
+  } : null;
+  const tilKandidatSvar = (v: Vurdert) => ({
+    varenr: v.vare.varenr,
+    varenavn: v.vare.varenavn,
+    kommentar: v.vare.kommentar,
+    pris: tierPris(v.vare.pris),
+    listepris: v.vare.pris,
+    eurokode: v.vare.eurokode,
+    score: v.score,
+    feil: v.feil,
+    posisjon: v.dek.posisjon,
+    fargetone: v.dek.fargetone,
+    egenskaper: v.dek.egenskaper,
+    aarIntervall: v.aar,
+  });
+
   return {
-    kandidater: vurdert.map((v) => ({
-      varenr: v.vare.varenr,
-      varenavn: v.vare.varenavn,
-      kommentar: v.vare.kommentar,
-      pris: tierPris(v.vare.pris),
-      listepris: v.vare.pris,
-      eurokode: v.vare.eurokode,
-      score: v.score,
-      feil: v.feil,
-      posisjon: v.dek.posisjon,
-      fargetone: v.dek.fargetone,
-      egenskaper: v.dek.egenskaper,
-      aarIntervall: v.aar,
-    })),
-    anbefaling: vurdert.length ? {
-      varenr: vurdert[0].vare.varenr,
-      varenavn: vurdert[0].vare.varenavn,
-      pris: tierPris(vurdert[0].vare.pris),
-      listepris: vurdert[0].vare.pris,
-      eurokode: vurdert[0].vare.eurokode,
-      score: vurdert[0].score,
-      feil: vurdert[0].feil,
-      egenskaper: vurdert[0].dek.egenskaper,
-      fargetone: vurdert[0].dek.fargetone,
-    } : null,
+    kandidater: vurdert.map(tilKandidatSvar),
+    anbefaling: anbefalingSvar,
+    anbefalingGrunn: valg.grunn,
+    likeverdige: valg.likeverdige.map(tilKandidatSvar),
+    sporsmaal,
+    manglerAar: bil.aar == null,
     pinpoint,
     margin,
     // Oppgave 2: enhetlig SKU-kandidatliste + godkjenningsgrunnlag.
