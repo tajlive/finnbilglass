@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ordTreff, likePrefiks, modelTokensAv, tierPris } from '../src/matcher.ts';
+import { ordTreff, likePrefiks, modelTokensAv, tierPris, erIkkeFrontruteNavn, sammenlignVurdert, velgAnbefaling, sporsmaalForAttributter, matchFrontrute } from '../src/matcher.ts';
+import { dekodeEurokode } from '../src/eurokode-dekoder.ts';
+import { DatabaseSync } from 'node:sqlite';
 
 // ── ordTreff ────────────────────────────────────────────────────────────────
 test('ordTreff: eksakt ord-treff', () => {
@@ -84,4 +86,159 @@ test('tierPris: under laveste tier eller ugyldig → null', () => {
   assert.equal(tierPris(0), null);
   assert.equal(tierPris(null), null);
   assert.equal(tierPris(-5), null);
+});
+
+// ── Tuning (#91-måling 2026-12-01, forslag 1–5) ─────────────────────────────
+// Autoglass-varenr i testene er scancoder, ikke SKU/varenr i Eurocode-forstand.
+
+function vurdert(eurokode, pris, score) {
+  return {
+    vare: { varenr: eurokode, varenavn: null, kommentar: null, pris, eurokode },
+    score, feil: [],
+    dek: dekodeEurokode(eurokode),
+    aar: null,
+  };
+}
+
+// ── erIkkeFrontruteNavn (forslag 3) ──
+test('erIkkeFrontruteNavn: takglass/pakning/bak/side/dør ekskluderes', () => {
+  assert.equal(erIkkeFrontruteNavn('AUDI A6 4D SED 10- PAKNING SOLTAK'), true);
+  assert.equal(erIkkeFrontruteNavn('VOLVO V70 BAKRUTE'), true);
+  assert.equal(erIkkeFrontruteNavn('VW GOLF DØRRUTE VENSTRE'), true);
+  assert.equal(erIkkeFrontruteNavn('TOYOTA YARIS SIDERUTE'), true);
+  assert.equal(erIkkeFrontruteNavn('VW CADDY 04- FRONTRUTE'), false);
+  assert.equal(erIkkeFrontruteNavn(null), false);
+});
+
+test('erIkkeFrontruteNavn: VENT/HATCH treffer ikke VENTURE/HATCHBACK', () => {
+  assert.equal(erIkkeFrontruteNavn('VENTURE'), false);
+  assert.equal(erIkkeFrontruteNavn('VW VENTO'), false);
+  assert.equal(erIkkeFrontruteNavn('HATCHBACK'), false);
+});
+
+// ── sammenlignVurdert (forslag 2 + 4) ──
+test('sammenlignVurdert: score først, så pris, NULL-pris sist', () => {
+  const a = vurdert('1001AGNGY', 10000, 0);
+  const b = vurdert('1002AGMGY', 8000, 0);
+  const c = vurdert('1004AGNGY', null, 0);
+  const d = vurdert('1003AGNGY', 9000, 2);
+  const sortert = [a, b, c, d].sort(sammenlignVurdert);
+  assert.deepEqual(sortert.map((v) => v.vare.varenr), ['1003AGNGY', '1002AGMGY', '1001AGNGY', '1004AGNGY']);
+});
+
+// ── velgAnbefaling (forslag 2 + 5) ──
+test('velgAnbefaling: ingen kandidater → ingen anbefaling', () => {
+  const r = velgAnbefaling([], 2020);
+  assert.equal(r.anbefaling, null);
+  assert.equal(r.grunn, 'ingen-kandidater');
+});
+
+test('velgAnbefaling: én kandidat → anbefaling selv uten år', () => {
+  const en = [vurdert('1001AGNGY', 10000, 0)];
+  assert.equal(velgAnbefaling(en, null).anbefaling, en[0]);
+  assert.equal(velgAnbefaling(en, null).grunn, null);
+});
+
+test('velgAnbefaling: delt toppscore → ingen anbefaling (flere-likeverdige)', () => {
+  const to = [vurdert('1001AGNGY', 10000, 0), vurdert('1002AGMGY', 8000, 0)];
+  const r = velgAnbefaling(to, 2020);
+  assert.equal(r.anbefaling, null);
+  assert.equal(r.grunn, 'flere-likeverdige');
+  assert.equal(r.likeverdige.length, 2);
+});
+
+test('velgAnbefaling: ukjent år + >1 kandidat → ingen anbefaling (mangler-aar)', () => {
+  const to = [vurdert('1001AGNGY', 10000, 0), vurdert('1002AGMGY', 8000, 0)];
+  const r = velgAnbefaling(to, null);
+  assert.equal(r.anbefaling, null);
+  assert.equal(r.grunn, 'mangler-aar');
+});
+
+test('velgAnbefaling: klar topp + kjent år → anbefaling', () => {
+  const to = [vurdert('1001AGNGY', 10000, 2), vurdert('1002AGMGY', 8000, 0)];
+  const r = velgAnbefaling(to, 2020);
+  assert.equal(r.anbefaling, to[0]);
+  assert.equal(r.grunn, null);
+});
+
+// ── sporsmaalForAttributter (forslag 1) ──
+test('sporsmaalForAttributter: mapper til frontendens SPM_DEF-nøkler', () => {
+  assert.deepEqual(sporsmaalForAttributter(['rainLightSensor', 'antenna']), ['sensor', 'antenne']);
+  assert.deepEqual(sporsmaalForAttributter(['acoustic']), []); // ingen kunde-spørsmål for akustikk
+  assert.deepEqual(sporsmaalForAttributter(['heating', 'heating', 'hud']), ['oppvarmet', 'hud']);
+});
+
+// ── Integrasjon: matchFrontrute med sqlite-D1 ───────────────────────────────
+// Samme D1-mock-mønster som tests/approval-decisions.test.mjs (node:sqlite).
+function d1Env(db) {
+  function stmt(sql) {
+    const base = {
+      async all(...params) { const rows = db.prepare(sql).all(...params); return { results: rows }; },
+      async first(...params) { const r = db.prepare(sql).get(...params); return r ?? null; },
+      async run(...params) { const info = db.prepare(sql).run(...params); return { meta: { last_row_id: Number(info.lastInsertRowid) } }; },
+    };
+    return {
+      bind(...params) { return { all: () => base.all(...params), first: () => base.first(...params), run: () => base.run(...params) }; },
+      all: () => base.all(), first: () => base.first(), run: () => base.run(),
+    };
+  }
+  return { FINNBILGLASS_DB: { prepare: stmt, async batch(stmts) { for (const s of stmts) await s.run(); } } };
+}
+
+function opprettTuningDb() {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`
+    CREATE TABLE glass_prisliste (
+      varenr TEXT, varenavn TEXT, kommentar TEXT, pris REAL, eurokode TEXT,
+      alias_av TEXT, rad_type TEXT
+    );
+    CREATE TABLE manual_review_overrides (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, vin_prefix TEXT, make TEXT, model_series TEXT,
+      valid_from TEXT, valid_to TEXT, attributes_json TEXT, approved_sku TEXT, eurocode TEXT,
+      source TEXT DEFAULT 'manual_review', approved_by TEXT,
+      approved_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')), notes TEXT
+    );
+  `);
+  const ins = db.prepare('INSERT INTO glass_prisliste VALUES (?,?,?,?,?,?,?)');
+  // To likeverdige frontrute-varianter (samme år-intervall, samme score uten profil)
+  ins.run('1001', 'TEST BIL 2020- FRONTRUTE', null, 10000, '1001AGNGY', null, 'glass');
+  ins.run('1002', 'TEST BIL 2020- FRONTRUTE', null, 8000, '1002AGMGY', null, 'glass');
+  // Soltak-pakning med frontrute-dekodet eurokode og NULL-pris (skal ekskluderes)
+  ins.run('1003', 'TEST BIL 2020- PAKNING SOLTAK', null, null, '1003AGNMV1B', null, 'glass');
+  // Lik variant som 1001, men NULL-pris (skal sorteres sist ved lik score)
+  ins.run('1004', 'TEST BIL 2020- FRONTRUTE', null, null, '1004AGNGY', null, 'glass');
+  return db;
+}
+
+test('tuning: delt toppscore gir ingen anbefaling, men sensorspørsmål', async () => {
+  const res = await matchFrontrute(d1Env(opprettTuningDb()), { merke: 'TEST', modell: 'BIL', aar: 2020 });
+  assert.equal(res.anbefaling, null);
+  assert.equal(res.anbefalingGrunn, 'flere-likeverdige');
+  assert.equal(res.likeverdige.length, 3);
+  assert.ok(res.sporsmaal.includes('sensor'), 'sensor skiller variantene');
+  assert.equal(res.kandidater.length, 3, 'soltak-pakningen er ekskludert');
+  assert.ok(!res.kandidater.some((k) => k.varenr === '1003'));
+  // NULL-pris sist ved lik score
+  assert.deepEqual(res.kandidater.map((k) => k.varenr), ['1002', '1001', '1004']);
+});
+
+test('tuning: besvart sensorspørsmål gir entydig anbefaling', async () => {
+  const res = await matchFrontrute(d1Env(opprettTuningDb()), { merke: 'TEST', modell: 'BIL', aar: 2020, profil: { sensor: true } });
+  assert.equal(res.anbefaling.varenr, '1002');
+  assert.equal(res.anbefalingGrunn, null);
+});
+
+test('tuning: ukjent år gir ingen anbefaling (mangler-aar)', async () => {
+  const res = await matchFrontrute(d1Env(opprettTuningDb()), { merke: 'TEST', modell: 'BIL', aar: null });
+  assert.equal(res.anbefaling, null);
+  assert.equal(res.anbefalingGrunn, 'mangler-aar');
+  assert.equal(res.manglerAar, true);
+  assert.equal(res.kandidater.length, 3);
+});
+
+test('tuning: én kandidat gir anbefaling selv uten år', async () => {
+  const db = opprettTuningDb();
+  db.exec(`DELETE FROM glass_prisliste WHERE varenr != '1001'`);
+  const res = await matchFrontrute(d1Env(db), { merke: 'TEST', modell: 'BIL', aar: null });
+  assert.equal(res.anbefaling.varenr, '1001');
 });
