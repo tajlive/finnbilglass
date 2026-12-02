@@ -16,3 +16,60 @@ condition = "AND"
 regexTarget = "line"
 paths = ['^public/index\.html$']
 regexes = ['^\s*data-public-api-key="[0-9a-f-]{36}"></script>\s*$']
+
+# --- NYTT 02.12.2026: allowlist for de 14 Gitleaks-funnene fra deploy run #223 ---
+# Alle 14 er falske positiver (11 stk) eller et harmløst delings-token (1 stk).
+# Ingen ekte hemmelighet funnet — ingen rotasjon nødvendig. Se
+# ~/workspace/goals/finnbilglass-94-safety-fix/hidden_files/gitleaks-funn/FINDINGS.md
+# for full funnliste og begrunnelse per funn. Verifisert lokalt med Gitleaks
+# 8.30.1: `gitleaks git --log-opts=--all` går fra 14 funn til 0 med denne filen.
+
+# Funn 2,3,4,5,6,7,9,10,12,13 (11 stk): ACCESS_AUD i wrangler.toml / wrangler.staging.toml.
+# Kjente verdier (alle 64-tegns hex, SHA-256-form):
+#   prod (nåværende, flyttet til Worker-secret): c4db2f74...e21790e
+#   staging: 8e526c95...513bc8dbb
+#   gammel prod (2026-11-02, erstattet): 5636...5a98
+# Cloudflare Access AUD er en offentlig identifikator, ikke en hemmelighet:
+# den står i `aud`-claimet i hver Access-JWT (som utstedes til brukerens
+# nettleser) og navngir bare applikasjonen. Et token er kun gyldig når det er
+# signert av Cloudflare etter IdP-innlogging; signaturen verifiseres mot
+# teamets JWKS (src/ops-manual-access.ts). Å kjenne AUD-en gir ingen tilgang.
+[[allowlists]]
+description = "Cloudflare Access Application Audience (AUD) tags in wrangler config are public identifiers, not credentials: the AUD is embedded in every Access JWT (aud claim) and only names the application; a token is only valid when signed by Cloudflare after IdP login (signature verified via the team JWKS)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['^wrangler\.toml$', '^wrangler\.staging\.toml$']
+regexes = ['^\s*ACCESS_AUD\s*=\s*"[0-9a-f]{64}"\s*$']
+
+# Funn 1,8 (2 stk): navnet på AES-nøkkelen i Bitwarden Secrets Manager, ikke verdien.
+# Rapporten dokumenterer bare HVILKEN navngitt nøkkel som holder verdien.
+[[allowlists]]
+description = "Name (not value) of the AES key for the encrypted test dataset in Bitwarden Secrets Manager; the report only records which named key holds the value, the value itself is never in git"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['^reports/2026-11-04-dekning-avklart-616\.md$']
+regexes = ['TESTGRUNNLAG_616_KEY']
+
+# Funn 11 (1 stk): Penpot design-file share token (UUID) i design-eksporten.
+# Designfilen selv ligger i repoet, så tokenet gir ingenting utover det
+# allerede offentlige designinnholdet. Filen er slettet fra dagens tre —
+# kun historisk funn.
+[[allowlists]]
+description = "Penpot design-file share token (UUID) in a committed design export; the design file itself is in the repo, so the token grants nothing beyond the already-public design contents. File deleted from the current tree — historical finding only"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['^design/ops-admin-2026\.pen$']
+regexes = ['^\s*"fileToken":\s*"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"\s*,?\s*$']
+
+# Funn 14 (1 stk): D1-tabellnavn i en SQL-spørring i et vedlikeholdsskript.
+# Flagget kun fordi samme linje inneholder kolonnenavnet r2_key.
+[[allowlists]]
+description = "D1 table name evidence_case_images in a SQL query in a maintenance script; flagged only because the same line contains the column name r2_key — not a credential"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['^scripts/selftest-rydd\.mjs$']
+regexes = ['FROM evidence_case_images']
