@@ -14,7 +14,7 @@
  */
 const ACCOUNT='80d5b1d56a3e907150ba7348b6182894';
 const HOSTS=['finnbilglass.no','www.finnbilglass.no'];
-const PATHS=['/ops','/ops/*','/api/ops','/api/ops/*'];
+const PATHS=['/ops','/ops/*','/api/ops','/api/ops/*','/api/support/evidence','/api/support/evidence/*'];
 const WORKER='finnbilglass-frontrute';
 // Only these hostnames carry employee OPS. API Custom Domain is optional for
 // this launch, but must point to the approved Worker when it exists.
@@ -24,7 +24,8 @@ const OPTIONAL_WORKER_DOMAINS=['api.finnbilglass.no'];
 // protecting a whole path prefix with one Access destination.
 const REQUIRED=HOSTS.flatMap(host=>[
   host+'/ops',host+'/ops/ansatte',
-  host+'/api/ops',host+'/api/ops/manual/session'
+  host+'/api/ops',host+'/api/ops/manual/session',
+  host+'/api/support/evidence',host+'/api/support/evidence/*'
 ]);
 
 function invariant(ok,reason){if(!ok)throw Error(reason)}
@@ -70,9 +71,10 @@ function coversAccessPath(uri,samples){
  */
 /**
  * Sanitized diagnosis for a read-only production inventory. It contains only
- * counts and coverage bitmasks for our EIGHT known OPS URLs, never names, URLs
+ * counts and coverage bitmasks for our TWELVE known OPS URLs, never names, URLs
  * discovered from Cloudflare, application ids, AUDs or API credentials.
- * Bit order: apex OPS exact/subpath/API exact/subpath, then www same four.
+ * Bit order: apex OPS exact/subpath/API exact/subpath/evidence exact/subpath,
+ * then www same six.
  */
 export function describeAccessCoverage(apps){
   invariant(Array.isArray(apps),'ACCESS_APP_LIST_INVALID');
@@ -84,11 +86,11 @@ export function describeAccessCoverage(apps){
   const masks=eligible.map(a=>cover(a).map(v=>v?'1':'0').join(''));
   const best=masks.reduce((a,b)=>
     [...b].filter(c=>c==='1').length>[...a].filter(c=>c==='1').length?b:a,
-    '00000000');
+    '000000000000');
   const combined=REQUIRED.map((_,i)=>masks.some(m=>m[i]==='1')?'1':'0').join('');
   return {
     total:apps.length,selfHosted:selfHosted.length,eligible:eligible.length,
-    complete:masks.filter(m=>m==='11111111').length,
+    complete:masks.filter(m=>m==='111111111111').length,
     bestCovered:[...best].filter(c=>c==='1').length,
     unionCovered:[...combined].filter(c=>c==='1').length,
     bestMask:best,unionMask:combined
@@ -114,7 +116,7 @@ export function resolveProductionAudience(apps, explicitAud){
     throw Error('PROD_ACCESS_AUD_AUTODISCOVERY_NOT_UNIQUE_OR_MISSING '+
       'total='+diagnosis.total+' selfHosted='+diagnosis.selfHosted+
       ' eligible='+diagnosis.eligible+' full='+diagnosis.complete+
-      ' best='+diagnosis.bestCovered+'/8 union='+diagnosis.unionCovered+'/8'+
+      ' best='+diagnosis.bestCovered+'/'+REQUIRED.length+' union='+diagnosis.unionCovered+'/'+REQUIRED.length+
       ' bestMask='+diagnosis.bestMask+' unionMask='+diagnosis.unionMask);
   }
   return {aud:candidates[0].aud,source:'cloudflare_account_read'};
@@ -159,7 +161,8 @@ export function validateWorkerRoutes(routes){
   invariant(Array.isArray(routes),'WORKER_ROUTES_NOT_READABLE');
   const targets=HOSTS.flatMap(host=>[
     host+'/ops',host+'/ops/ansatte',
-    host+'/api/ops',host+'/api/ops/manual/session'
+    host+'/api/ops',host+'/api/ops/manual/session',
+    host+'/api/support/evidence',host+'/api/support/evidence/*'
   ]);
   for(const route of routes){
     const pattern=String(route?.pattern??'').trim().toLowerCase().replace(/^https?:\/\//,'');
