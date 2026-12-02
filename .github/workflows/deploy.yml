@@ -107,7 +107,6 @@ jobs:
             ENVIRONMENT: 'production',
             OPS_STAFF_PORTAL_ENABLED: 'true',
             OPS_MANUAL_ORDERS_ENABLED: 'true',
-            OPS_WORKBENCH_ENABLED: 'true',
             OPS_ACCESS_TEAM_DOMAIN: 'tomarnejensen.cloudflareaccess.com',
             GMAIL_SYNC_ENABLED: 'false',
             OPS_WORKSPACE_OAUTH_ENABLED: 'false'
