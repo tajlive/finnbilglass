@@ -41,7 +41,6 @@ EVIDENCE_STATUS_CHANGE_ENABLED = "true"
 # 0042/0046 are a separate email capability; never run them implicitly.
 OPS_STAFF_PORTAL_ENABLED = "true"
 OPS_MANUAL_ORDERS_ENABLED = "true"
-OPS_WORKBENCH_ENABLED = "true"
 OPS_ACCESS_TEAM_DOMAIN = "tomarnejensen.cloudflareaccess.com"
 # OPS_ACCESS_AUD is configured as a Worker secret for the verified
 # PRODUCTION Access application; no hardcoded/test audience is permitted.
