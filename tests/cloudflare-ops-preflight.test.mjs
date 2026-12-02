@@ -4,7 +4,7 @@ import {validateAccess,validateWorkerRoutes,validateWorkerDomains,resolveProduct
 
 const AUD='a'.repeat(64);
 const hosts=['finnbilglass.no','www.finnbilglass.no'];
-const paths=['/ops','/ops/*','/api/ops','/api/ops/*'];
+const paths=['/ops','/ops/*','/api/ops','/api/ops/*','/api/support/evidence','/api/support/evidence/*'];
 const expected=hosts.flatMap(host=>paths.map(path=>({type:'public',uri:host+path})));
 const app=(over={})=>({
   id:'test-app',name:'Finnbilglass Operations Center',
@@ -14,17 +14,17 @@ const policies=(over={})=>[
   {decision:'allow',include:[{email:{email:'employee@example.invalid'}}],...over}
 ];
 
-test('prod Access gate accepts exact 8 paths, scoped allow, no bypass',()=>{
+test('prod Access gate accepts exact 12 paths, scoped allow, no bypass',()=>{
   const ok=validateAccess([app()],policies(),AUD);
-  assert.equal(ok.protectedPaths,8);
+  assert.equal(ok.protectedPaths,12);
   assert.equal(ok.allowPolicies,1);
 });
 
 test('Access root paths may protect their subpaths without redundant wildcard destinations',()=>{
-  const concise=['/ops','/api/ops'].flatMap(path=>hosts.map(host=>({type:'public',uri:host+path})));
-  assert.equal(validateAccess([app({destinations:concise})],policies(),AUD).protectedPaths,8);
+  const concise=['/ops','/api/ops','/api/support/evidence'].flatMap(path=>hosts.map(host=>({type:'public',uri:host+path})));
+  assert.equal(validateAccess([app({destinations:concise})],policies(),AUD).protectedPaths,12);
   const wholeSites=hosts.map(host=>({type:'public',uri:host}));
-  assert.equal(validateAccess([app({destinations:wholeSites})],policies(),AUD).protectedPaths,8);
+  assert.equal(validateAccess([app({destinations:wholeSites})],policies(),AUD).protectedPaths,12);
   assert.throws(()=>validateAccess([app({destinations:wholeSites.slice(0,1)})],policies(),AUD),
     /PROD_ACCESS_REQUIRED_PATH_MISSING/);
   assert.throws(()=>validateAccess([app({destinations:concise.filter(d=>d.uri!=='www.finnbilglass.no/api/ops')})],policies(),AUD),
@@ -74,17 +74,23 @@ test('repair Worker route on production zone blocks live release',()=>{
 });
 
 
-test('production custom domains must all belong to approved Worker service',()=>{
+test('OPS requires apex and www Worker domains; API domain is optional',()=>{
   const domains=['finnbilglass.no','www.finnbilglass.no','api.finnbilglass.no']
     .map(hostname=>({hostname,service:'finnbilglass-frontrute',environment:'production',
       enabled:true,zone_name:'finnbilglass.no'}));
-  assert.deepEqual(validateWorkerDomains(domains),{workerCustomDomains:3});
-  // Both optional fields can be absent in valid Cloudflare API responses.
-  assert.deepEqual(validateWorkerDomains(domains.map(({enabled,environment,...other})=>other)),
-    {workerCustomDomains:3});
+  assert.deepEqual(validateWorkerDomains(domains),
+    {workerCustomDomains:2,optionalWorkerCustomDomains:1});
+  const required=domains.slice(0,2);
+  assert.deepEqual(validateWorkerDomains(required),
+    {workerCustomDomains:2,optionalWorkerCustomDomains:0});
+  // Deprecated optional Cloudflare metadata can be absent.
+  assert.deepEqual(validateWorkerDomains(required.map(({enabled,environment,...other})=>other)),
+    {workerCustomDomains:2,optionalWorkerCustomDomains:0});
   for(let i=0;i<domains.length;i++){
-    assert.throws(()=>validateWorkerDomains(domains.filter((_,j)=>j!==i)),
+    if(i<2)assert.throws(()=>validateWorkerDomains(domains.filter((_,j)=>j!==i)),
       /WORKER_CUSTOM_DOMAIN_MISSING_OR_DUPLICATED/);
+    else assert.deepEqual(validateWorkerDomains(domains.slice(0,2)),
+      {workerCustomDomains:2,optionalWorkerCustomDomains:0});
     assert.throws(()=>validateWorkerDomains([...domains,domains[i]]),
       /WORKER_CUSTOM_DOMAIN_MISSING_OR_DUPLICATED/);
     for(const changed of [
@@ -112,7 +118,9 @@ test('unrelated Worker can serve assets but not OPS on apex/www',()=>{
     'finnbilglass.no/ops*',
     'www.finnbilglass.no/ops/*',
     'finnbilglass.no/api/ops*',
-    'www.finnbilglass.no/api/ops/*'
+    'www.finnbilglass.no/api/ops/*',
+    'finnbilglass.no/api/support/evidence*',
+    'www.finnbilglass.no/api/support/evidence/*'
   ];
   for(const pattern of overlapping)assert.throws(()=>validateWorkerRoutes([
     {pattern,script:'other-worker'}
@@ -136,6 +144,8 @@ test('a competing Access application cannot overlap the protected OPS paths',()=
     'finnbilglass.no/ops/*',
     'www.finnbilglass.no/api/ops',
     'www.finnbilglass.no/api/ops/*',
+    'finnbilglass.no/api/support/evidence',
+    'www.finnbilglass.no/api/support/evidence/*',
     'finnbilglass.no',
     'www.finnbilglass.no/*'
   ]){
@@ -152,7 +162,7 @@ test('a competing Access application cannot overlap the protected OPS paths',()=
 
 
 test('AUD auto-discovery needs a unique production app, not a manually copied GitHub secret',()=>{
-  const concise=['/ops','/api/ops'].flatMap(path=>hosts.map(host=>({type:'public',uri:host+path})));
+  const concise=['/ops','/api/ops','/api/support/evidence'].flatMap(path=>hosts.map(host=>({type:'public',uri:host+path})));
   assert.deepEqual(resolveProductionAudience([app({destinations:concise})]),
     {aud:AUD,source:'cloudflare_account_read'});
   assert.deepEqual(resolveProductionAudience([app()],'b'.repeat(64)),
@@ -196,8 +206,8 @@ test('preflight reads production AUD from Cloudflare when secret is absent',asyn
     });
     assert.deepEqual(output,{
       status:'PASS',readOnly:true,audienceSource:'cloudflare_account_read',inventoryScope:'account',
-      protectedPaths:8,allowPolicies:1,routesChecked:0,
-      legacyRepairRoutes:0,workerCustomDomains:3
+      protectedPaths:12,allowPolicies:1,routesChecked:0,
+      legacyRepairRoutes:0,workerCustomDomains:2,optionalWorkerCustomDomains:1
     });
     assert.ok(!JSON.stringify(output).includes(AUD),'AUD must not be logged/output');
     assert.equal(seen.length,7);
@@ -210,7 +220,6 @@ test('preflight reads production AUD from Cloudflare when secret is absent',asyn
     globalThis.fetch=prior;
   }
 });
-
 
 test('Cloudflare list adapter traverses every page via GET and returns complete inventory',async()=>{
   const urls=[];
@@ -307,11 +316,10 @@ test('preflight succeeds when the correct Access app and allow policy are on lat
   }finally{globalThis.fetch=prior}
 });
 
-
 test('Cloudflare Access list public destination type is optional; explicit empty list never falls back',()=>{
   const missingTypes=expected.map(({type,...rest})=>rest);
   assert.equal(resolveProductionAudience([app({destinations:missingTypes})]).aud,AUD);
-  assert.equal(validateAccess([app({destinations:missingTypes})],policies(),AUD).protectedPaths,8);
+  assert.equal(validateAccess([app({destinations:missingTypes})],policies(),AUD).protectedPaths,12);
   assert.throws(()=>resolveProductionAudience([app({
     destinations:[],
     self_hosted_domains:expected.map(d=>({domain:d.uri})),
@@ -324,16 +332,16 @@ test('Cloudflare Access list public destination type is optional; explicit empty
 });
 
 test('read-only Access failure reports safe coverage mask when OPS is split between apps',()=>{
-  const apex=app({id:'apex-app',destinations:expected.slice(0,4)});
-  const www=app({id:'www-app',aud:'b'.repeat(64),destinations:expected.slice(4)});
+  const apex=app({id:'apex-app',destinations:expected.slice(0,6)});
+  const www=app({id:'www-app',aud:'b'.repeat(64),destinations:expected.slice(6)});
   const summary=describeAccessCoverage([apex,www]);
   assert.deepEqual(summary,{
     total:2,selfHosted:2,eligible:2,complete:0,
-    bestCovered:4,unionCovered:8,bestMask:'11110000',unionMask:'11111111'
+    bestCovered:6,unionCovered:12,bestMask:'111111000000',unionMask:'111111111111'
   });
   assert.throws(()=>resolveProductionAudience([apex,www]),err=>{
-    assert.match(err.message,/full=0 best=4\/8 union=8\/8/);
-    assert.match(err.message,/bestMask=11110000 unionMask=11111111/);
+    assert.match(err.message,/full=0 best=6\/12 union=12\/12/);
+    assert.match(err.message,/bestMask=111111000000 unionMask=111111111111/);
     for(const sensitive of [AUD,'b'.repeat(64),'apex-app','www-app'])
       assert.equal(err.message.includes(sensitive),false,'must never reveal identifier');
     return true;
@@ -347,14 +355,13 @@ test('read-only Access failure differentiates incomplete setup from duplicate fu
   const duplicate=[app(),app({id:'other',aud:'b'.repeat(64)})];
   const summary=describeAccessCoverage(duplicate);
   assert.equal(summary.complete,2);
-  assert.throws(()=>resolveProductionAudience(duplicate),/full=2 best=8\/8/);
+  assert.throws(()=>resolveProductionAudience(duplicate),/full=2 best=12\/12/);
   const invalidApp={type:'self_hosted',id:'no-aud',destinations:expected};
   assert.deepEqual(describeAccessCoverage([invalidApp]),{
     total:1,selfHosted:1,eligible:0,complete:0,
-    bestCovered:0,unionCovered:0,bestMask:'00000000',unionMask:'00000000'
+    bestCovered:0,unionCovered:0,bestMask:'000000000000',unionMask:'000000000000'
   });
 });
-
 
 test('zero account apps checks real production zone rather than pretending there is no Access app',async()=>{
   const token='synthetic-token-12345678901234567890',urls=[];
@@ -431,7 +438,6 @@ test('live read-only preflight checks policies at zone scope for zone Access app
     assert.ok(paths.some(p=>p.includes('/zones/zone-fixture/access/apps/test-app/policies')));
   }finally{globalThis.fetch=previous}
 });
-
 
 test('read-only Cloudflare HTTP error reports only fixed phase and safe status',async()=>{
   const token='synthetic-token-secret';

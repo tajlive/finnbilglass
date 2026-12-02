@@ -14,14 +14,18 @@
  */
 const ACCOUNT='80d5b1d56a3e907150ba7348b6182894';
 const HOSTS=['finnbilglass.no','www.finnbilglass.no'];
-const PATHS=['/ops','/ops/*','/api/ops','/api/ops/*'];
+const PATHS=['/ops','/ops/*','/api/ops','/api/ops/*','/api/support/evidence','/api/support/evidence/*'];
 const WORKER='finnbilglass-frontrute';
-const WORKER_DOMAINS=[...HOSTS,'api.finnbilglass.no'];
+// Only these hostnames carry employee OPS. API Custom Domain is optional for
+// this launch, but must point to the approved Worker when it exists.
+const WORKER_DOMAINS=HOSTS;
+const OPTIONAL_WORKER_DOMAINS=['api.finnbilglass.no'];
 // Test both the exact OPS entry and a nested route; Cloudflare permits
 // protecting a whole path prefix with one Access destination.
 const REQUIRED=HOSTS.flatMap(host=>[
   host+'/ops',host+'/ops/ansatte',
-  host+'/api/ops',host+'/api/ops/manual/session'
+  host+'/api/ops',host+'/api/ops/manual/session',
+  host+'/api/support/evidence',host+'/api/support/evidence/*'
 ]);
 
 function invariant(ok,reason){if(!ok)throw Error(reason)}
@@ -67,9 +71,10 @@ function coversAccessPath(uri,samples){
  */
 /**
  * Sanitized diagnosis for a read-only production inventory. It contains only
- * counts and coverage bitmasks for our EIGHT known OPS URLs, never names, URLs
+ * counts and coverage bitmasks for our TWELVE known OPS URLs, never names, URLs
  * discovered from Cloudflare, application ids, AUDs or API credentials.
- * Bit order: apex OPS exact/subpath/API exact/subpath, then www same four.
+ * Bit order: apex OPS exact/subpath/API exact/subpath/evidence exact/subpath,
+ * then www same six.
  */
 export function describeAccessCoverage(apps){
   invariant(Array.isArray(apps),'ACCESS_APP_LIST_INVALID');
@@ -81,11 +86,11 @@ export function describeAccessCoverage(apps){
   const masks=eligible.map(a=>cover(a).map(v=>v?'1':'0').join(''));
   const best=masks.reduce((a,b)=>
     [...b].filter(c=>c==='1').length>[...a].filter(c=>c==='1').length?b:a,
-    '00000000');
+    '000000000000');
   const combined=REQUIRED.map((_,i)=>masks.some(m=>m[i]==='1')?'1':'0').join('');
   return {
     total:apps.length,selfHosted:selfHosted.length,eligible:eligible.length,
-    complete:masks.filter(m=>m==='11111111').length,
+    complete:masks.filter(m=>m==='111111111111').length,
     bestCovered:[...best].filter(c=>c==='1').length,
     unionCovered:[...combined].filter(c=>c==='1').length,
     bestMask:best,unionMask:combined
@@ -111,7 +116,7 @@ export function resolveProductionAudience(apps, explicitAud){
     throw Error('PROD_ACCESS_AUD_AUTODISCOVERY_NOT_UNIQUE_OR_MISSING '+
       'total='+diagnosis.total+' selfHosted='+diagnosis.selfHosted+
       ' eligible='+diagnosis.eligible+' full='+diagnosis.complete+
-      ' best='+diagnosis.bestCovered+'/8 union='+diagnosis.unionCovered+'/8'+
+      ' best='+diagnosis.bestCovered+'/'+REQUIRED.length+' union='+diagnosis.unionCovered+'/'+REQUIRED.length+
       ' bestMask='+diagnosis.bestMask+' unionMask='+diagnosis.unionMask);
   }
   return {aud:candidates[0].aud,source:'cloudflare_account_read'};
@@ -156,7 +161,8 @@ export function validateWorkerRoutes(routes){
   invariant(Array.isArray(routes),'WORKER_ROUTES_NOT_READABLE');
   const targets=HOSTS.flatMap(host=>[
     host+'/ops',host+'/ops/ansatte',
-    host+'/api/ops',host+'/api/ops/manual/session'
+    host+'/api/ops',host+'/api/ops/manual/session',
+    host+'/api/support/evidence',host+'/api/support/evidence/*'
   ]);
   for(const route of routes){
     const pattern=String(route?.pattern??'').trim().toLowerCase().replace(/^https?:\/\//,'');
@@ -179,35 +185,26 @@ export function validateWorkerRoutes(routes){
  */
 export function validateWorkerDomains(domains){
   invariant(Array.isArray(domains),'WORKER_CUSTOM_DOMAINS_NOT_READABLE');
-  for(const host of WORKER_DOMAINS){
+  function verifyDomain(host,required){
     const entries=domains.filter(d=>String(d?.hostname??'').toLowerCase()===host);
+    if(!required&&entries.length===0)return false;
     invariant(entries.length===1,'WORKER_CUSTOM_DOMAIN_MISSING_OR_DUPLICATED');
     const domain=entries[0];
-    // Cloudflare's domains/list API documents both enabled and environment as
-    // optional/deprecated response attributes. Missing != disabled or staging.
+    // Cloudflare may omit deprecated optional enabled/environment fields.
     invariant(domain.enabled!==false &&
       domain.service===WORKER &&
       domain.zone_name==='finnbilglass.no' &&
       (domain.environment==null || domain.environment==='production'),
       'WORKER_CUSTOM_DOMAIN_WRONG_SERVICE_OR_ENVIRONMENT');
+    return true;
   }
-  return {workerCustomDomains:WORKER_DOMAINS.length};
+  for(const host of WORKER_DOMAINS)verifyDomain(host,true);
+  const optionalWorkerCustomDomains=OPTIONAL_WORKER_DOMAINS
+    .filter(host=>verifyDomain(host,false)).length;
+  return {workerCustomDomains:WORKER_DOMAINS.length,
+    optionalWorkerCustomDomains};
 }
 
-/**
- * Read ALL Cloudflare v4 pages before making any security decision.
- * Access apps/policies, zones and Worker domains can legitimately span pages.
- * An incomplete or inconsistent API inventory fails closed, never PASS.
- *
- * The request dependency is injectable solely for synthetic tests; production
- * uses native fetch. No API token, AUD or raw payload is logged.
- */
-/**
- * Classify API failures using a fixed allowlist. Never include the actual
- * request URI, account/zone/app identifiers, response body or API token in
- * CI logs. HTTP status + operation category is enough to distinguish a
- * permission issue from a missing or unsupported endpoint.
- */
 export function cloudflareReadCategory(path){
   const p=new URL(path,'https://api.cloudflare.com').pathname;
   if(/^\/accounts\/[^/]+\/access\/apps\/?$/.test(p))return 'ACCOUNT_ACCESS_APPS';
@@ -309,7 +306,7 @@ export async function preflight(env=process.env){
   const checkedRoutes=validateWorkerRoutes(routes);
   // Filter server-side by documented hostname selector instead of assuming
   // the account-wide first page contains all three required Custom Domains.
-  const domains=(await Promise.all(WORKER_DOMAINS.map(host=>
+  const domains=(await Promise.all([...WORKER_DOMAINS,...OPTIONAL_WORKER_DOMAINS].map(host=>
     readCloudflareList('/accounts/'+ACCOUNT+'/workers/domains?hostname='+encodeURIComponent(host),token)
   ))).flat();
   const checkedDomains=validateWorkerDomains(domains);

@@ -28,7 +28,6 @@ export interface Env {
   SUPPORT_FROM_EMAIL?: string;
   OPS_INBOUND_ADDRESS?: string;
   SUPPORT_EPOST?: string;
-  OPS_WORKBENCH_ENABLED?: string;
   GMAIL_SYNC_ENABLED?: string;
   GMAIL_REFRESH_TOKEN?: string;
   GOOGLE_OAUTH_CLIENT_ID?: string;
