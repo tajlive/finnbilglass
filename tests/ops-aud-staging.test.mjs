@@ -8,7 +8,7 @@ import {stageAccessAudience} from '../scripts/maintenance/write-ops-aud-secret.m
 const ACCOUNT='80d5b1d56a3e907150ba7348b6182894';
 const AUD='synthetic-aud-fbb-0123456789abcdefghijklmnopqrstuvwxyz';
 const DEST=['finnbilglass.no','www.finnbilglass.no']
-  .flatMap(host=>['/ops','/api/ops'].map(path=>({type:'public',uri:host+path})));
+  .flatMap(host=>['/ops','/api/ops','/api/support/evidence'].map(path=>({type:'public',uri:host+path})));
 const APP={type:'self_hosted',id:'synthetic-production',aud:AUD,destinations:DEST};
 const token='synthetic-token-only-abcdef0123456789';
 

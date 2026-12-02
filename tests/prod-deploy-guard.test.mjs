@@ -67,7 +67,7 @@ test('production deploy checks Cloudflare Access and repair Worker routes before
   assert.match(preflight,/OPS_ACCESS_AUD/);
   const code=readFileSync(new URL('../scripts/maintenance/cloudflare-ops-preflight.mjs',import.meta.url),'utf8');
   assert.doesNotMatch(code,/method\s*:\s*['"](?:POST|PUT|PATCH|DELETE)['"]/);
-  for(const path of ['/ops','/ops/*','/api/ops','/api/ops/*']){
+  for(const path of ['/ops','/ops/*','/api/ops','/api/ops/*','/api/support/evidence','/api/support/evidence/*']){
     assert.ok(code.includes(path),'must protect '+path);
   }
 });
