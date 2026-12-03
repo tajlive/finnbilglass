@@ -942,6 +942,10 @@ footer {
 .qa ul { margin: 0 0 12px; padding-left: 20px; }
 .qa li { margin-bottom: 6px; color: var(--text-2); font-size: 17px; line-height: 1.55; }
 .qa strong { color: var(--text-1); }
+.qa table.pris-tabell { width: 100%; border-collapse: collapse; margin: 4px 0 16px; font-size: 16px; }
+.qa table.pris-tabell th, .qa table.pris-tabell td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); color: var(--text-2); }
+.qa table.pris-tabell th { color: var(--text-1); font-weight: 800; }
+.qa table.pris-tabell td:last-child { white-space: nowrap; font-weight: 700; color: var(--text-1); }
 
 /* Pristrinn-kort (undersiden) — 2×2 på mobil */
 .pristrinn {

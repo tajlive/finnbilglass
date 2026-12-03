@@ -141,5 +141,5 @@ test('forside: alle lokale assets som refereres finnes på disk', () => {
 });
 
 function ignorer(r) {
-  return /^\/(api\/|logg-inn|min-side|ops$|bilglass-uten-forsikring$|om-oss$|personvern$)/.test(r);
+  return /^\/(api\/|logg-inn|min-side|ops$|bilglass-uten-forsikring$|om-oss$|personvern$|frontrute-pris$|bilglass\/fakta-om-bilglass$)/.test(r);
 }
