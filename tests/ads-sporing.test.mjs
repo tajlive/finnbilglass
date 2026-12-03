@@ -3,6 +3,7 @@
  * ADS-SPORING:START og ADS-SPORING:SLUTT).
  *
  * Kontrakt:
+ * - Konfigurasjonen er aktivert med AW-ID/etikett fra Ads-kontoen.
  * - Uten konfigurasjon (tom AW-ID/etikett) er sporingen helt av:
  *   ingen lasting fra Google, ingen dataLayer, ingen feil.
  * - Med konfigurasjon fyrer en vellykket innsending av tilbuds-
@@ -56,10 +57,10 @@ function dataLayer(ctx) {
   return JSON.parse(json);
 }
 
-test('standardkonfigurasjon er tom — sporingen er av til AW-ID og etikett limes inn', () => {
+test('konfigurasjonen er aktivert med AW-ID og etikett fra Ads-kontoen', () => {
   const blokk = sporingsblokk();
-  assert.match(blokk, /id:\s*''/, 'ADS_KONVERTERING.id skal være tom som standard');
-  assert.match(blokk, /etikett:\s*''/, 'ADS_KONVERTERING.etikett skal være tom som standard');
+  assert.match(blokk, /id:\s*'AW-18566738749'/, 'ADS_KONVERTERING.id skal være AW-ID-en fra Ads-kontoen');
+  assert.match(blokk, /etikett:\s*'UKdpCJ-h3cQdEL3mp5VF'/, 'ADS_KONVERTERING.etikett skal være konverteringsetiketten fra Ads-kontoen');
 });
 
 test('index.html laster ingenting fra Google — lasteren bor kun i den gatede blokken', () => {
@@ -74,6 +75,7 @@ test('konverteringen kalles fra begge suksessgrenene for /api/inquiry', () => {
 
 test('ukonfigurert: ingen lasting, ingen dataLayer, ingen feil', () => {
   const { ctx, lagtTil } = lagKontekst();
+  vm.runInContext("ADS_KONVERTERING.id = ''; ADS_KONVERTERING.etikett = '';", ctx);
   vm.runInContext('sporAdsKonvertering(); sporAdsKonvertering();', ctx);
   assert.equal(lagtTil.length, 0, 'ingen <script> legges til');
   assert.deepEqual(dataLayer(ctx), [], 'ingen hendelser registreres');

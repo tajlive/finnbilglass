@@ -58,15 +58,16 @@
 
   // ── ADS-SPORING:START ─────────────────────────────────────────────
   // Google Ads-konvertering for innsendt tilbudsforespørsel.
-  // AKTIVERING (kun denne ene plassen): lim inn AW-ID og
-  // konverteringsetikett fra Google Ads-kontoen i ADS_KONVERTERING
-  // under. Etiketten opprettes i Ads-kontoen (Mål → Konverteringer)
-  // etter at fakturering er satt opp der. Begge verdiene er tomme nå,
-  // og da er sporingen AV: ingen forespørsel til Google, ingen
-  // dataLayer og ingen feil — siden oppfører seg nøyaktig som før.
+  // AKTIV: AW-ID og konverteringsetikett fra Google Ads-kontoen
+  // «Finn Bilglass» (Mål → Konverteringer, handlingen «Innsendt
+  // tilbudsforespørsel») er fylt inn i ADS_KONVERTERING under —
+  // det er den eneste plassen ID-ene settes. Sporingen laster først
+  // når en forespørsel faktisk er sendt inn (suksessgrenene under).
+  // Settes begge verdiene tomme igjen, er sporingen AV: ingen
+  // forespørsel til Google, ingen dataLayer og ingen feil.
   var ADS_KONVERTERING = {
-    id: '',      // f.eks. 'AW-1234567890'
-    etikett: ''  // f.eks. 'xYzAbC1234567890'
+    id: 'AW-18566738749',
+    etikett: 'UKdpCJ-h3cQdEL3mp5VF'
   };
   var adsSporingLastet = false;
   var adsKonverteringSendt = false;
