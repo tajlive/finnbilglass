@@ -56,6 +56,52 @@
     } catch (e) {}
   }
 
+  // ── ADS-SPORING:START ─────────────────────────────────────────────
+  // Google Ads-konvertering for innsendt tilbudsforespørsel.
+  // AKTIVERING (kun denne ene plassen): lim inn AW-ID og
+  // konverteringsetikett fra Google Ads-kontoen i ADS_KONVERTERING
+  // under. Etiketten opprettes i Ads-kontoen (Mål → Konverteringer)
+  // etter at fakturering er satt opp der. Begge verdiene er tomme nå,
+  // og da er sporingen AV: ingen forespørsel til Google, ingen
+  // dataLayer og ingen feil — siden oppfører seg nøyaktig som før.
+  var ADS_KONVERTERING = {
+    id: '',      // f.eks. 'AW-1234567890'
+    etikett: ''  // f.eks. 'xYzAbC1234567890'
+  };
+  var adsSporingLastet = false;
+  var adsKonverteringSendt = false;
+
+  function adsSporingAktiv() {
+    return !!(ADS_KONVERTERING.id && ADS_KONVERTERING.etikett);
+  }
+
+  function lastAdsSporing() {
+    if (adsSporingLastet || !adsSporingAktiv()) return;
+    adsSporingLastet = true;
+    window.dataLayer = window.dataLayer || [];
+    window.gtag = window.gtag || function () { window.dataLayer.push(arguments); };
+    window.gtag('js', new Date());
+    window.gtag('config', ADS_KONVERTERING.id);
+    var s = document.createElement('script');
+    s.async = true;
+    s.src = 'https://www.googletagmanager.com/gtag/js?id=' + encodeURIComponent(ADS_KONVERTERING.id);
+    document.head.appendChild(s);
+  }
+
+  // Kalles fra begge suksessgrenene for POST /api/inquiry (hovedflyten
+  // og det manuelle skjemaet). Vaktene sikrer at konverteringen fyres
+  // nøyaktig én gang per sidevisning, og aldri når sporingen ikke er
+  // konfigurert.
+  function sporAdsKonvertering() {
+    if (adsKonverteringSendt || !adsSporingAktiv()) return;
+    adsKonverteringSendt = true;
+    lastAdsSporing();
+    window.gtag('event', 'conversion', {
+      send_to: ADS_KONVERTERING.id + '/' + ADS_KONVERTERING.etikett
+    });
+  }
+  // ── ADS-SPORING:SLUTT ─────────────────────────────────────────────
+
   function show(id) {
     document.querySelectorAll('.screen').forEach(function (s) { s.classList.add('hidden'); });
     if (id !== 'resultat') searchGeneration++;
@@ -265,6 +311,7 @@
           (r.data.inquiryId != null ? ' (saksnummer ' + r.data.inquiryId + ')' : '') +
           '. Vi kontrollerer bil og glass manuelt før tilbud. Ingen bestilling er gjennomført.');
         form.dataset.sent = 'true';
+        sporAdsKonvertering();
         form.querySelectorAll('input, textarea').forEach(function (field) { field.disabled = true; });
       })
       .catch(function (e) { show(e.message || 'Kunne ikke sende forespørselen. Prøv igjen.'); })
@@ -1457,6 +1504,7 @@
         b.textContent = 'Takk! Vi har mottatt forespørselen' + (id != null ? ' (saksnummer ' + id + ')' : '') + '.' + routeSummary + ' Vi dobbeltsjekker glasset og sender deg pris og levering før du bestemmer deg. Finnbilglass leverer glass, men utfører ikke montering. Du finner selv verksted og avtaler eventuell montering direkte. Partnerverksteder kommer senere.';
         b.className = 'note status pinpoint';
         b.classList.remove('hidden');
+        sporAdsKonvertering();
       })
       .catch(function (e) {
         if (inquiryGeneration !== searchGeneration) return;
