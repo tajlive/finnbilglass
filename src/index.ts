@@ -1306,7 +1306,7 @@ export default {
       return Response.redirect(url.origin + VIDEREKOBLINGER[path], 301);
     }
     // Statiske undersider for GEO/SEO (ren URL → .html): «Bilglass uten forsikring», «Personvern»
-    const STATISKE_SIDER = ['/bilglass-uten-forsikring', '/personvern', '/om-oss', '/frontrute-pris', '/bilglass/fakta-om-bilglass'];
+    const STATISKE_SIDER = ['/bilglass-uten-forsikring', '/personvern', '/om-oss', '/frontrute-pris', '/bilglass/fakta-om-bilglass', '/bilglass/slitasje-frontrute'];
     if (method === 'GET' && STATISKE_SIDER.includes(path)) {
       const html = await env.ASSETS.fetch(new Request(url.origin + path + '.html'));
       if (html.ok) return html;

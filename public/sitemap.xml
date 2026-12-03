@@ -25,6 +25,12 @@
     <priority>0.7</priority>
   </url>
   <url>
+    <loc>https://finnbilglass.no/bilglass/slitasje-frontrute</loc>
+    <lastmod>2026-12-03</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.7</priority>
+  </url>
+  <url>
     <loc>https://finnbilglass.no/om-oss</loc>
     <lastmod>2026-08-16</lastmod>
     <changefreq>yearly</changefreq>
