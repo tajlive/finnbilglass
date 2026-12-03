@@ -758,7 +758,7 @@
   // Kjennemerke funnet ikke i SVV → ærlig melding + handoff til kontakt (ingen VIN/manuell — Tom 2026-08-17).
   function visKontaktHandoff(msg) {
     var el = $('start-feil');
-    el.innerHTML = msg + ' <a href="mailto:support@finnbilglass.no" class="link">Send oss en e-post</a> eller ring <a href="tel:+4740408241" class="link">40 40 82 41</a> — så hjelper vi deg.';
+    el.innerHTML = msg + ' <a href="mailto:support@finnbilglass.no" class="link">Send oss en e-post</a> eller ring <a href="tel:+4740898286" class="link">408 98 286</a> — så hjelper vi deg.';
     el.classList.remove('hidden');
   }
 
@@ -1400,7 +1400,7 @@
     hoved.type = valg === 'telefon' ? 'tel' : 'email';
     hoved.autocomplete = valg === 'telefon' ? 'tel' : 'email';
     hoved.inputMode = valg === 'telefon' ? 'tel' : 'email';
-    hoved.placeholder = valg === 'telefon' ? 'F.eks. 40 40 82 41' : 'F.eks. navn@epost.no';
+    hoved.placeholder = valg === 'telefon' ? 'F.eks. 408 98 286' : 'F.eks. navn@epost.no';
   }
   $('inquiry-kontaktpreferanse').addEventListener('change', oppdaterKontaktfelt);
 
@@ -1429,7 +1429,7 @@
   // og 429 ved abuse-rate-limit. 409 betyr at samme Idempotency-Key pågår eller
   // er brukt med annet innhold. Vis kundetekst i stedet for rå API-feil.
   function fortolkInquiryFeil(status, melding) {
-    if (status === 503) return 'Vi tar ikke imot nye forespørsler akkurat nå. Prøv igjen senere, eller ring oss på 40 40 82 41.';
+    if (status === 503) return 'Vi tar ikke imot nye forespørsler akkurat nå. Prøv igjen senere, eller ring oss på 408 98 286.';
     if (status === 429) return 'For mange forespørsler fra denne nettleseren. Prøv igjen om noen minutter.';
     if (status === 409) return 'Forespørselen behandles allerede. Vent litt og prøv igjen.';
     return melding || 'Kunne ikke sende forespørselen. Prøv igjen.';
