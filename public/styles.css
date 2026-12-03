@@ -1,17 +1,17 @@
-/* Finnbilglass.no — Design C «Automotive Pro»
-   Palett: Amber/oransje (#F59E0B) + mørk ink + hvit surface.
+/* Finnbilglass.no — gjeldende design (godkjent 29. oktober, justert mot ny logo 2026)
+   Palett: glassblå/marine (#102A43) + grønn aksent (#0F9F78 / #087B5E) + lys flate.
    Font: Inter Tight (selv-hostet via Google Fonts CDN — byttes til lokal ved GDPR-krav).
    Mobil-først, WCAG 2.2 AA. Optimalisert for iPhone 15+ (393 × 852 px og opp).
    Stavekontroll: norsk bokmål verifisert 2026-08-16. */
 
 /* ── TOKENS ────────────────────────────────────────────────── */
 :root {
-  /* Brand — Automotive amber */
-  --brand:         #F59E0B;
-  --brand-dark:    #D97706;
-  --brand-deep:    #B45309;
-  --brand-subtle:  rgba(245,158,11,.12);
-  --brand-text:    #92400E;        /* tekst på lys bakgrunn */
+  /* Brand — glassgrønn (fra logoen) */
+  --brand:         #0F9F78;
+  --brand-dark:    #087B5E;
+  --brand-deep:    #075F4B;
+  --brand-subtle:  rgba(15,159,120,.11);
+  --brand-text:    #075F4B;        /* tekst på lys bakgrunn */
 
   /* Ink / tekst */
   --ink:           #0F172A;
@@ -140,32 +140,6 @@ h2 {
 }
 
 /* ── MODERNE HERO (startskjerm) ───────────────────────────── */
-.hero-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  margin-bottom: 14px;
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: .03em;
-  color: var(--brand-text);
-  background: var(--brand-subtle);
-  border: 1px solid rgba(245,158,11,.25);
-  border-radius: 999px;
-}
-.live-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--brand);
-  animation: livePulse 2s infinite;
-}
-@keyframes livePulse {
-  0%   { box-shadow: 0 0 0 0 rgba(245,158,11,.45); }
-  70%  { box-shadow: 0 0 0 7px rgba(245,158,11,0); }
-  100% { box-shadow: 0 0 0 0 rgba(245,158,11,0); }
-}
 h1 em {
   font-style: normal;
   color: var(--brand-deep);
@@ -181,18 +155,6 @@ h1 em::after {
   background: var(--brand-subtle);
   z-index: -1;
 }
-.hero-flyt {
-  display: flex;
-  align-items: stretch;
-  gap: 8px;
-  margin: 22px 0 26px;
-  padding: 16px 14px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  box-shadow: 0 10px 30px rgba(15,23,42,.05);
-}
-
 /* Kontrollpanelet gjør dataflyten synlig før kunden starter søket. */
 .kontrollpanel {
   margin: -8px 0 22px;
@@ -249,38 +211,6 @@ h1 em::after {
   font-size: 13px;
   line-height: 1.4;
 }
-.flyt-steg {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  text-align: center;
-}
-.flyt-ikon {
-  display: grid;
-  place-items: center;
-  width: 48px;
-  height: 48px;
-  border-radius: 14px;
-  background: var(--brand-subtle);
-  color: var(--brand-deep);
-}
-.flyt-ikon .ikon { width: 24px; height: 24px; }
-.flyt-txt {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-2);
-  line-height: 1.25;
-}
-.flyt-pil {
-  display: grid;
-  place-items: center;
-  color: var(--text-3);
-  padding-top: 12px;
-}
-.flyt-pil .ikon { width: 16px; height: 16px; }
 .hjelp {
   color: var(--text-2);
   font-size: var(--fs-sm);
@@ -426,7 +356,7 @@ button { font-family: inherit; cursor: pointer; -webkit-tap-highlight-color: tra
   background: var(--brand);
   border: none;
   border-radius: var(--radius-lg);
-  box-shadow: 0 6px 18px rgba(217,119,6,.22);
+  box-shadow: 0 6px 18px rgba(8,123,94,.22);
   transition: background var(--dur) var(--ease), transform var(--dur) var(--ease);
 }
 .foto-prim:hover { background: var(--brand-dark); }
@@ -467,7 +397,7 @@ button { font-family: inherit; cursor: pointer; -webkit-tap-highlight-color: tra
   margin: 20px 0 8px;
   padding: 18px;
   background: var(--brand-subtle);
-  border: 1px solid rgba(245,158,11,.25);
+  border: 1px solid rgba(15,159,120,.25);
   border-radius: var(--radius-lg);
 }
 .tilbehor h3 { font-size: 17px; font-weight: 800; margin: 0 0 4px; }
@@ -482,7 +412,7 @@ button { font-family: inherit; cursor: pointer; -webkit-tap-highlight-color: tra
   cursor: pointer;
   transition: background var(--dur) var(--ease);
 }
-.tilbehor-valg:hover { background: rgba(245,158,11,.1); }
+.tilbehor-valg:hover { background: rgba(15,159,120,.1); }
 .tilbehor-valg input { width: 20px; height: 20px; accent-color: var(--brand); flex: 0 0 auto; }
 .tilbehor-valg .ikon { width: 20px; height: 20px; color: var(--brand-deep); flex: 0 0 auto; }
 .tilbehor-valg span { font-size: 15px; font-weight: 600; }
@@ -762,7 +692,7 @@ button { font-family: inherit; cursor: pointer; -webkit-tap-highlight-color: tra
   font-size: 22px;
   font-weight: 900;
   flex-shrink: 0;
-  box-shadow: 0 4px 12px rgba(245,158,11,.35);
+  box-shadow: 0 4px 12px rgba(8,123,94,.35);
 }
 
 /* Varekort */
@@ -992,7 +922,7 @@ footer {
   z-index: -1;
   background:
     radial-gradient(ellipse 60% 50% at 20% 30%, rgba(56,189,248,.16), transparent 70%),
-    radial-gradient(ellipse 50% 40% at 80% 60%, rgba(245,158,11,.12), transparent 70%),
+    radial-gradient(ellipse 50% 40% at 80% 60%, rgba(15,159,120,.12), transparent 70%),
     radial-gradient(ellipse 70% 60% at 50% 100%, rgba(14,165,233,.10), transparent 70%);
   animation: vann-glow 14s ease-in-out infinite alternate;
   filter: blur(30px);
@@ -1052,18 +982,18 @@ footer {
   --bg: #f7f8fa;
   --ink: #162532;
   --text-2: #53616d;
-  --brand: #ffb52c;
-  --brand-dark: #f4a71d;
+  --brand: #0f9f78;
+  --brand-dark: #08785b;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   background: var(--bg);
 }
 .customer-site .wrap { max-width: 1000px; padding: 0 20px calc(30px + env(safe-area-inset-bottom)); }
 .customer-site .top { padding: calc(22px + env(safe-area-inset-top)) 0 24px; margin-bottom: 22px; border: 0; }
 .customer-site .logo { font-size: 22px; gap: 6px; }
-.customer-site .logo-tekst span { color: #a75d00; }
+.customer-site .logo-tekst span { color: #075f4b; }
 .customer-site .screen:not(#screen-start) { max-width: 560px; margin: 0 auto; }
 .customer-site #screen-start { animation: none; }
-.start-kicker { margin-bottom: 13px; color: #875009; font-size: 12px; font-weight: 750; letter-spacing: .1em; text-transform: uppercase; }
+.start-kicker { margin-bottom: 13px; color: #075f4b; font-size: 12px; font-weight: 750; letter-spacing: .1em; text-transform: uppercase; }
 .customer-site #screen-start h1 { margin-bottom: 16px; font-size: clamp(36px, 10vw, 46px); line-height: 1.04; letter-spacing: -.055em; font-weight: 750; }
 .customer-site #screen-start h1 span { color: #53616d; }
 .customer-site #screen-start .sub { margin-bottom: 25px; max-width: 37ch; font-size: 16px; line-height: 1.6; }
@@ -1071,7 +1001,7 @@ footer {
 .customer-site #screen-start .search { display: grid; gap: 12px; margin: 0; }
 .search-label { color: var(--ink); font-size: 14px; font-weight: 650; }
 .plate-field { display: flex; min-width: 0; min-height: 64px; border: 1.5px solid #c7d0d9; border-radius: 11px; overflow: hidden; background: #fff; transition: border-color .15s, box-shadow .15s; }
-.plate-field:focus-within { border-color: #875009; box-shadow: 0 0 0 3px #ffb52c33; }
+.plate-field:focus-within { border-color: #075f4b; box-shadow: 0 0 0 3px rgba(15,159,120,.2); }
 .plate-country { display: flex; flex: 0 0 36px; align-items: center; justify-content: center; flex-direction: column; gap: 5px; background: #174275; color: #fff; font-size: 14px; font-weight: 650; }
 .plate-flag { position: relative; width: 17px; height: 12px; background: linear-gradient(90deg, transparent 29%, #fff 29% 47%, transparent 47%), linear-gradient(transparent 37%, #fff 37% 63%, transparent 63%), #be2433; }
 .plate-flag::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent 34%, #174275 34% 42%, transparent 42%), linear-gradient(transparent 44%, #174275 44% 56%, transparent 56%); }
@@ -1088,13 +1018,13 @@ footer {
 .offer-steps h2 { margin-bottom: 19px; font-size: 18px; font-weight: 650; letter-spacing: -.025em; }
 .offer-steps ol { list-style: none; }
 .offer-steps li { display: flex; gap: 16px; padding: 16px 0; border-top: 1px solid #dfe5ea; }
-.step-number { flex: 0 0 26px; padding-top: 2px; color: #9a691d; font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.step-number { flex: 0 0 26px; padding-top: 2px; color: #075f4b; font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .offer-steps h3 { margin-bottom: 4px; font-size: 15px; font-weight: 650; letter-spacing: -.015em; }
 .offer-steps li p { max-width: 36ch; color: var(--text-2); font-size: 13px; line-height: 1.6; }
 .installation-note { margin-top: 13px; color: var(--text-2); font-size: 12px; line-height: 1.7; }
 .customer-site footer { margin-top: 32px; padding-top: 25px; border-top: 1px solid #dfe5ea; }
 .customer-site .footer-kontakt h4 { margin-bottom: 10px; font-size: 15px; font-style: normal; }
-.customer-site .kontakt-rad { min-height: 44px; color: #875009; font-size: 15px; }
+.customer-site .kontakt-rad { min-height: 44px; color: #075f4b; font-size: 15px; }
 .customer-site .footer-bunn { margin-top: 18px; color: var(--text-2); font-size: 12px; line-height: 1.9; }
 .customer-site .footer-bunn a { display: inline-block; padding: 10px 0; color: var(--text-2); font-weight: 550; }
 .customer-site .info-page { max-width: 660px; }
@@ -1734,4 +1664,90 @@ footer {
   .customer-site .payment-methods { padding: 13px 10px; }
   .customer-site .payment-method-logos { gap: 5px; }
   .customer-site .payment-method-logos li { min-height: 48px; }
+}
+
+/* Forside-forbedringer 2026 (gjennomgang 4. desember): hvit logoflate i header,
+   telefon-pill, kompakt tillitsrad under søkekortet, prisstripe og betaling
+   som egen seksjon. Farger fra den nye logoen: marine #102A43, grønn #087B5E. */
+.customer-site .top {
+  background: #fff;
+  border: 1px solid #d5e2e9;
+  border-radius: 14px;
+  padding-left: 16px;
+  padding-right: 16px;
+}
+.header-phone {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1.5px solid #aacfc5;
+  border-radius: 999px;
+  background: #fff;
+  color: var(--brand-deep);
+  font-size: 15px;
+  font-weight: 750;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.header-phone .ikon { width: 17px; height: 17px; }
+.header-phone:hover { background: rgba(15,159,120,.08); }
+
+.trust-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin-top: 14px;
+  padding-top: 13px;
+  border-top: 1px solid #edf0f3;
+}
+.trust-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.trust-item .ikon { width: 15px; height: 15px; color: var(--brand-deep); flex: 0 0 auto; }
+
+.highlight-icon .ikon { width: 22px; height: 22px; }
+
+.customer-site .price-strip {
+  margin-top: 18px;
+  padding: 22px;
+  border: 1px solid #d5e2e9;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 5px 18px rgba(16,42,67,.045);
+}
+.customer-site .price-strip h2 { margin: 0 0 4px; font-size: 18px; color: var(--ink); }
+.price-strip-lead { color: var(--text-2); font-size: 14px; line-height: 1.5; margin-bottom: 14px; }
+.price-strip-list { list-style: none; display: grid; gap: 8px; }
+.price-strip-list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 12px;
+  border: 1px solid #e3edf1;
+  border-radius: 10px;
+  background: #f7fbfc;
+}
+.price-model { font-weight: 700; color: var(--ink); font-size: 15px; }
+.price-years { color: var(--text-3); font-weight: 600; font-size: 13px; }
+.price-value { font-weight: 800; color: var(--brand-deep); font-size: 16px; white-space: nowrap; }
+.price-strip-note { margin-top: 14px; color: var(--text-2); font-size: 13px; line-height: 1.55; }
+.price-strip-note a { color: var(--brand-deep); font-weight: 700; }
+.price-strip-quality { margin-top: 8px; color: var(--ink); font-size: 13.5px; font-weight: 650; line-height: 1.55; }
+
+.customer-site #screen-start > .payment-methods { margin: 26px auto 4px; max-width: 720px; }
+
+.footer-erfaring { margin: 0 0 10px; color: var(--text-2); font-size: 13.5px; line-height: 1.6; }
+
+@media (max-width: 759px) {
+  .customer-site .price-strip { padding: 16px; }
+  .header-phone { padding: 8px 12px; font-size: 14px; }
 }
