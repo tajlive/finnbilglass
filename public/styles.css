@@ -105,6 +105,7 @@ body {
 .logo-ikon { flex: 0 0 auto; }
 .logo-ikon path { stroke: var(--brand); }
 .logo-tekst span { color: var(--brand); }
+.logo-bilde { height: 44px; width: auto; display: block; }
 
 /* ── SKJERM-VEKSLING ───────────────────────────────────────── */
 .hidden { display: none !important; }
@@ -1099,6 +1100,7 @@ footer {
 .customer-site .info-page { max-width: 660px; }
 .info-home { display: inline-flex; align-items: center; gap: 10px; min-height: 64px; margin-bottom: 20px; color: var(--ink); font-size: 15px; font-weight: 650; text-decoration: none; }
 .info-home img { width: 54px; height: 32px; object-fit: contain; border-radius: 6px; }
+.info-home img.info-home-logo { width: auto; height: 40px; border-radius: 0; }
 .customer-site .info-page h1 { font-size: clamp(32px, 8vw, 44px); letter-spacing: -.045em; }
 .customer-site .info-page .qa p, .customer-site .info-page .qa li { font-size: 16px; line-height: 1.75; }
 @media (max-width: 359px) {
