@@ -70,7 +70,7 @@ export async function sendQueuedOffer(env: Env, offer: OfferForSend, actor: stri
   const productLines = productName
     ? `Vare: ${productName}\n${partNumber ? 'Varenummer: '+partNumber+'\n' : ''}${description ? 'Beskrivelse: '+description+'\n' : ''}`
     : `Vare: ${partNumber || 'Varenummer ikke oppgitt'}\n${description ? 'Beskrivelse: '+description+'\n' : ''}`;
-  const message=`Hei ${String(offer.navn||'')},\n\nTilbud ${offer.version}:\n${productLines}Totalpris inkl. mva.: ${(Number(offer.total_minor)/100).toFixed(2)} NOK\nLevering: ${offer.delivery_note}\n\nSvar på denne e-posten for å godta tilbudet. Oppgi tilbudsversjon ${offer.version}.\n\nFinnBilglass`;
+  const message=`Hei ${String(offer.navn||'')},\n\nTilbud ${offer.version}:\n${productLines}Totalpris inkl. mva.: ${(Number(offer.total_minor)/100).toFixed(2)} NOK\nLevering: ${offer.delivery_note}\n\nSvar på denne e-posten for å godta tilbudet. Oppgi tilbudsversjon ${offer.version}.\n\nFinnbilglass`;
   const html=`<p>${escaped(message).replace(/\n/g,'<br>')}</p>`;
   const now=Date.now(), key='ops-offer-'+offer.offer_id;
   // Exactly one immutable payload and request key are persisted BEFORE calling Resend.

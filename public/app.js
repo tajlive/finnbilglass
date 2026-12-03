@@ -1502,7 +1502,7 @@
         var b = $('inquiry-bekreftet');
         var id = r.data.inquiryId;
         var routeSummary = state.glassRequest ? ' Valgt rute: ' + glassSelectionLabel(state.glassRequest.selection) + '.' : '';
-        b.textContent = 'Takk! Vi har mottatt forespørselen' + (id != null ? ' (saksnummer ' + id + ')' : '') + '.' + routeSummary + ' Vi dobbeltsjekker glasset og sender deg pris og levering før du bestemmer deg. Finnbilglass leverer glass, men utfører ikke montering. Du finner selv verksted og avtaler eventuell montering direkte. Partnerverksteder kommer senere.';
+        b.textContent = 'Takk! Vi har mottatt forespørselen' + (id != null ? ' (saksnummer ' + id + ')' : '') + '.' + routeSummary + ' Vi dobbeltsjekker glasset og sender deg pris og levering før du bestemmer deg. Finnbilglass leverer glass, men utfører ikke montering. Du finner selv verksted og avtaler eventuell montering direkte.';
         b.className = 'note status pinpoint';
         b.classList.remove('hidden');
         sporAdsKonvertering();

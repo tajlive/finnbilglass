@@ -66,17 +66,17 @@ export function buildCaseReplyPayload(
   const esc = (s: string) => String(s).replace(/[&<>"']/g, c => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   }[c] as string));
-  const subject = `Svar fra FinnBilglass — din forespørsel${regnr ? ' (' + regnr + ')' : ''}`;
+  const subject = `Svar fra Finnbilglass — din forespørsel${regnr ? ' (' + regnr + ')' : ''}`;
   const html = '<p>Hei' + (navn ? ' ' + esc(navn) : '') + ',</p>'
     + '<p>' + esc(message).replace(/\n/g, '<br>') + '</p>'
-    + '<p>— FinnBilglass</p>'
+    + '<p>— Finnbilglass</p>'
     + '<p style="color:#637286;font-size:12px">Svar på e-post til ' + esc(from)
     + '. Vi svarer gjerne på spørsmål om glasset eller leveransen.</p>';
   return {
     to, from, subject, html,
     text: `Hei${navn ? ' ' + navn : ''}.
 ${message}
-— FinnBilglass`,
+— Finnbilglass`,
     replyTo: from,
   };
 }
