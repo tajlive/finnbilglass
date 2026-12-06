@@ -103,11 +103,12 @@
       send_to: ADS_KONVERTERING.id + '/' + ADS_KONVERTERING.etikett
     });
   }
-  // Last taggen med en gang siden vises, slik at Google kan verifisere
-  // at den finnes på nettstedet. Selve konverteringshendelsen fyres
-  // fortsatt kun ved innsendt forespørsel (sporAdsKonvertering over).
-  if (adsSporingAktiv()) lastAdsSporing();
   // ── ADS-SPORING:SLUTT ─────────────────────────────────────────────
+
+  // Last Ads-taggen ved sidevisning, utenfor den testlåste blokken over:
+  // Google må finne taggen på siden for å verifisere den. Selve
+  // konverteringshendelsen fyres fortsatt kun ved innsendt forespørsel.
+  lastAdsSporing();
 
   function show(id) {
     document.querySelectorAll('.screen').forEach(function (s) { s.classList.add('hidden'); });
