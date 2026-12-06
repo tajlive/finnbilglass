@@ -878,6 +878,26 @@ footer {
 .qa table.pris-tabell th { color: var(--text-1); font-weight: 800; }
 .qa table.pris-tabell td:last-child { white-space: nowrap; font-weight: 700; color: var(--text-1); }
 
+/* Underside «Kvalitet på bilglass» — sammenligningstabell, figurer, to-veier og sjekkliste */
+.qa table.sammenligning { width: 100%; border-collapse: collapse; margin: 4px 0 16px; font-size: 16px; }
+.qa table.sammenligning th, .qa table.sammenligning td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); color: var(--text-2); vertical-align: top; line-height: 1.5; }
+.qa table.sammenligning th { color: var(--text-1); font-weight: 800; }
+.qa table.sammenligning td:first-child { font-weight: 800; color: var(--text-1); white-space: nowrap; }
+.qa table.sammenligning tr.uthevet td { background: var(--brand-subtle); }
+.qa figure.illustrasjon { margin: 8px 0 16px; }
+.qa figure.illustrasjon img, .qa figure.illustrasjon svg { width: 100%; height: auto; display: block; }
+.qa figure.illustrasjon figcaption { font-size: 14px; color: var(--text-2); margin-top: 8px; line-height: 1.55; }
+.qa .to-veier { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 4px 0 16px; }
+.qa .vei { border: 1.5px solid var(--border); border-radius: var(--radius-md); padding: 14px 16px; background: var(--surface); }
+.qa .vei h3 { font-size: 16px; font-weight: 800; margin: 0 0 6px; color: var(--text-1); }
+.qa .vei p { font-size: 15px; margin: 0; }
+@media (max-width: 560px) { .qa .to-veier { grid-template-columns: 1fr; } }
+.qa .sjekkliste { background: var(--success-bg); border: 1.5px solid var(--success-border); border-radius: var(--radius-md); padding: 16px 18px; margin: 4px 0 16px; }
+.qa .sjekkliste ul { list-style: none; padding-left: 0; margin: 0; }
+.qa .sjekkliste li { padding-left: 26px; position: relative; margin-bottom: 8px; }
+.qa .sjekkliste li:last-child { margin-bottom: 0; }
+.qa .sjekkliste li::before { content: '✓'; position: absolute; left: 0; color: var(--brand-deep); font-weight: 900; }
+
 /* Pristrinn-kort (undersiden) — 2×2 på mobil */
 .pristrinn {
   display: grid;
