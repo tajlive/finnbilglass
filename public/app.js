@@ -61,8 +61,10 @@
   // AKTIV: AW-ID og konverteringsetikett fra Google Ads-kontoen
   // «Finn Bilglass» (Mål → Konverteringer, handlingen «Innsendt
   // tilbudsforespørsel») er fylt inn i ADS_KONVERTERING under —
-  // det er den eneste plassen ID-ene settes. Sporingen laster først
-  // når en forespørsel faktisk er sendt inn (suksessgrenene under).
+  // det er den eneste plassen ID-ene settes. Selve konverterings-
+  // hendelsen fyres først når en forespørsel faktisk er sendt inn
+  // (suksessgrenene under), men taggen lastes ved sidevisning slik
+  // at Google kan verifisere at den finnes på nettstedet.
   // Settes begge verdiene tomme igjen, er sporingen AV: ingen
   // forespørsel til Google, ingen dataLayer og ingen feil.
   var ADS_KONVERTERING = {
@@ -101,6 +103,10 @@
       send_to: ADS_KONVERTERING.id + '/' + ADS_KONVERTERING.etikett
     });
   }
+  // Last taggen med en gang siden vises, slik at Google kan verifisere
+  // at den finnes på nettstedet. Selve konverteringshendelsen fyres
+  // fortsatt kun ved innsendt forespørsel (sporAdsKonvertering over).
+  if (adsSporingAktiv()) lastAdsSporing();
   // ── ADS-SPORING:SLUTT ─────────────────────────────────────────────
 
   function show(id) {
