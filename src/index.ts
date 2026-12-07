@@ -35,6 +35,7 @@ import { defaultRelations } from './accessory-v1/catalogue.js';
 import { konsoliderSaker, type InquiryRow, type EvidenceCaseRow } from './ops-consolidation';
 import { handleApifyCatalogSync, handleApifyCatalogStatus } from './routes/apify-catalog-sync';
 import { handlePrisEstimat } from './routes/pris-estimat';
+import { notifyAdminNewInquiry } from './mail';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -264,7 +265,7 @@ async function lagreOpplaeringBilde(
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
@@ -463,6 +464,30 @@ export default {
         const id = resultater[0]?.meta?.last_row_id;
         if (idemNokkel && idemHash && id) {
           try { await fullfor(env.FINNBILGLASS_DB as never, idemNokkel, id); } catch { /* best-effort */ }
+        }
+        if (id) {
+          // Admin-varsel på e-post til support@: strengt best-effort og
+          // ikke-blokkerende. En ny sak skal aldri bli liggende usett i /ops,
+          // men varselet skal heller aldri forsinke eller velte kundens svar.
+          // Uten RESEND_API_KEY hoppes det stille over i notifyAdminNewInquiry.
+          let bil: { merke?: string | null; modell?: string | null; aar?: number | null } | null = null;
+          if (vehicleJson) {
+            try {
+              const snap = JSON.parse(vehicleJson) as { bil?: { merke?: unknown; modell?: unknown; aar?: unknown } };
+              if (snap && typeof snap === 'object' && snap.bil) {
+                bil = {
+                  merke: typeof snap.bil.merke === 'string' ? snap.bil.merke : null,
+                  modell: typeof snap.bil.modell === 'string' ? snap.bil.modell : null,
+                  aar: typeof snap.bil.aar === 'number' ? snap.bil.aar : null,
+                };
+              }
+            } catch { /* snapshot er kontekst, ikke en forutsetning for varsel */ }
+          }
+          const varsel = notifyAdminNewInquiry(env, {
+            id, regnr: regnr || null, navn, kontakt, melding: melding || null,
+            opprettet: naa, bil,
+          }).catch((e) => { console.error('admin-varsel feilet:', e); });
+          if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(varsel);
         }
         return json({ ok: true, inquiryId: id ?? null }, 201);
       } catch (e) {

@@ -89,3 +89,88 @@ export async function sendCaseReply(
 ): Promise<{ ok: boolean; error?: string; id?: string }> {
   return sendMail(env, {...buildCaseReplyPayload(env,to,navn,regnr,message),idempotencyKey});
 }
+
+/** Mottaker for interne driftsvarsler (bl.a. ny kundehenvendelse). */
+export const ADMIN_VARSEL_EPOST = 'support@finnbilglass.no';
+
+export interface NyHenvendelseVarsel {
+  id: number;
+  regnr: string | null;
+  navn: string;
+  kontakt: string;
+  melding: string | null;
+  /** Tidspunkt for innsending, epoch ms. */
+  opprettet: number;
+  bil?: { merke?: string | null; modell?: string | null; aar?: number | null } | null;
+}
+
+/**
+ * Internt varsel om en ny kundehenvendelse. Inneholder kun det kunden selv
+ * sendte inn — aldri pris, rabatt eller Eurokode. Formålet er at en ny sak
+ * aldri skal bli liggende usett i /ops.
+ */
+export function buildInquiryAdminNotification(env: Env, v: NyHenvendelseVarsel): Mail {
+  const from = avsenderEpost(env);
+  const esc = (s: string) => String(s).replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c] as string));
+  const bilTekst = [v.bil?.merke, v.bil?.modell]
+    .filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
+    .join(' ');
+  const emneDeler = [`Ny henvendelse #${v.id}`];
+  if (v.regnr) emneDeler.push(v.regnr);
+  if (bilTekst) emneDeler.push(bilTekst);
+  const subject = emneDeler.join(' – ');
+  const tid = new Intl.DateTimeFormat('nb-NO', {
+    timeZone: 'Europe/Oslo', day: '2-digit', month: '2-digit', year: 'numeric',
+    hour: '2-digit', minute: '2-digit',
+  }).format(new Date(v.opprettet));
+  const bilLinje = bilTekst ? `${bilTekst}${v.bil?.aar ? ` (${v.bil.aar})` : ''}` : 'Ikke kjent';
+  const text = [
+    'Ny henvendelse mottatt via finnbilglass.no.',
+    '',
+    `Saksnummer: #${v.id}`,
+    `Tidspunkt: ${tid}`,
+    `Navn: ${v.navn}`,
+    `Kontakt: ${v.kontakt}`,
+    `Registreringsnummer: ${v.regnr || 'Ikke oppgitt'}`,
+    `Bil: ${bilLinje}`,
+    '',
+    'Kundens melding:',
+    v.melding || 'Ingen melding',
+    '',
+    'Se saken: https://finnbilglass.no/ops',
+  ].join('\n');
+  const html = '<p>Ny henvendelse mottatt via finnbilglass.no.</p>'
+    + '<p>Saksnummer: #' + v.id + '<br>'
+    + 'Tidspunkt: ' + esc(tid) + '<br>'
+    + 'Navn: ' + esc(v.navn) + '<br>'
+    + 'Kontakt: ' + esc(v.kontakt) + '<br>'
+    + 'Registreringsnummer: ' + esc(v.regnr || 'Ikke oppgitt') + '<br>'
+    + 'Bil: ' + esc(bilLinje) + '</p>'
+    + '<p>Kundens melding:<br>' + esc(v.melding || 'Ingen melding').replace(/\n/g, '<br>') + '</p>'
+    + '<p><a href="https://finnbilglass.no/ops">Se saken i /ops</a></p>';
+  return {
+    to: ADMIN_VARSEL_EPOST, from, subject, html, text,
+    idempotencyKey: `inquiry-notify-${v.id}`,
+  };
+}
+
+/**
+ * Sender varselet om ny henvendelse til support. Strengt best-effort:
+ * returnerer feil i stedet for å kaste, og uten RESEND_API_KEY hoppes
+ * sendingen stille over (kun logg på kallstedet via returverdien).
+ */
+export async function notifyAdminNewInquiry(
+  env: Env, v: NyHenvendelseVarsel,
+): Promise<{ ok: boolean; error?: string; id?: string }> {
+  if (!env.RESEND_API_KEY) return { ok: false, error: 'RESEND_API_KEY mangler' };
+  try {
+    const r = await sendMail(env, buildInquiryAdminNotification(env, v));
+    if (!r.ok) console.error(`admin-varsel henvendelse #${v.id} feilet:`, r.error);
+    return r;
+  } catch (e) {
+    console.error(`admin-varsel henvendelse #${v.id} feilet:`, e);
+    return { ok: false, error: e instanceof Error ? e.message : 'Ukjent feil ved admin-varsel.' };
+  }
+}
