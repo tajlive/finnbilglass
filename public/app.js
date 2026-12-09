@@ -702,7 +702,7 @@
     var advarsler = keys.filter(function (k) { return evidenceBilder[k].advarsler && evidenceBilder[k].advarsler.length; });
     if (advarsler.length) {
       if (!window.confirm('Bildekvaliteten er dårlig for ' + advarsler.length + ' bilde(r) (' + evidenceBilder[advarsler[0]].advarsler.join(', ') + '). Vil du likevel sende?')) {
-        knapp.disabled = false; knapp.textContent = 'Send bilder til Tom Arne'; return;
+        knapp.disabled = false; knapp.textContent = 'Send bilder til oss'; return;
       }
     }
     var bilder = keys.map(function (key) {
