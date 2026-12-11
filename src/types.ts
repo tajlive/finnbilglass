@@ -44,4 +44,8 @@ export interface Env {
   APIFY_DATASET_ID?: string;
   APIFY_PROBE_ID?: string;
   APIFY_SYNC_TOKEN?: string;
+  /** Telefonverktøy (src/voice.ts). Begge må være satt, ellers 404 (fail closed). */
+  VOICE_TOOLS_ENABLED?: string;
+  /** Delt secret mot taleagenten, kun som Worker-secret. Aldri i repo. */
+  VOICE_TOOL_SECRET?: string;
 }

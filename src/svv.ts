@@ -44,22 +44,41 @@ export function aliasMerke(merke: string): string {
 }
 
 export async function svvLookup(regnrNorm: string, apiKey: string | undefined): Promise<SvvBil | null> {
-  return svvOppslag('kjennemerke', regnrNorm, apiKey);
+  const r = await svvOppslag('kjennemerke', regnrNorm, apiKey);
+  return r.status === 'MATCH' ? r.bil : null;
+}
+
+/** Typet SVV-utfall for telefonverktøyet (src/voice.ts).
+ *  Eksisterende kallere beholder null-for-alt og «første treff ved flere»;
+ *  voice må derimot skille ingen treff fra feil, og aldri gjette ved flere treff.
+ *  ERROR dekker manglende nøkkel, HTTP-feil, timeout og uparsbart svar. */
+export type SvvTypetUtfall =
+  | { status: 'MATCH'; bil: SvvBil }
+  | { status: 'NO_MATCH' | 'AMBIGUOUS' | 'ERROR' };
+
+export async function svvLookupTyped(
+  regnrNorm: string,
+  apiKey: string | undefined,
+  timeoutMs = 4000,
+): Promise<SvvTypetUtfall> {
+  return svvOppslag('kjennemerke', regnrNorm, apiKey, { timeoutMs, flereTreff: 'tvetydig' });
 }
 
 /** VIN-oppslag (understellsnummer) — brukes som backup når kjennemerke ikke gir treff. */
 export async function svvLookupVin(vin: string, apiKey: string | undefined): Promise<SvvBil | null> {
-  return svvOppslag('understellsnummer', vin, apiKey);
+  const r = await svvOppslag('understellsnummer', vin, apiKey);
+  return r.status === 'MATCH' ? r.bil : null;
 }
 
 async function svvOppslag(
   param: 'kjennemerke' | 'understellsnummer',
   verdi: string,
-  apiKey: string | undefined
-): Promise<SvvBil | null> {
-  if (!apiKey) return null;
+  apiKey: string | undefined,
+  opts: { timeoutMs?: number; flereTreff?: 'forste' | 'tvetydig' } = {}
+): Promise<SvvTypetUtfall> {
+  if (!apiKey) return { status: 'ERROR' };
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 15000);
+  const t = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 15000);
   try {
     const res = await fetch(
       `https://akfell-datautlevering.atlas.vegvesen.no/enkeltoppslag/kjoretoydata?${param}=${encodeURIComponent(verdi)}`,
@@ -72,8 +91,8 @@ async function svvOppslag(
         },
       }
     );
-    if (!res.ok) return null;
-    if (res.status === 204) return null; // ingen treff (tom body)
+    if (res.status === 204) return { status: 'NO_MATCH' }; // ingen treff (tom body)
+    if (!res.ok) return { status: 'ERROR' };
     const data = (await res.json()) as {
       kjoretoydataListe?: Array<{
         kjoretoyId?: { understellsnummer?: string };
@@ -107,12 +126,14 @@ async function svvOppslag(
         };
       }>;
     };
-    const k = data.kjoretoydataListe?.[0];
-    if (!k) return null;
+    const liste = data.kjoretoydataListe ?? [];
+    if (liste.length === 0) return { status: 'NO_MATCH' };
+    if (liste.length > 1 && opts.flereTreff === 'tvetydig') return { status: 'AMBIGUOUS' };
+    const k = liste[0];
     const g = k.godkjenning?.tekniskGodkjenning?.tekniskeData?.generelt;
     const merke = aliasMerke(g?.merke?.[0]?.merke ?? '');
     const modell = (g?.handelsbetegnelse?.[0] ?? '').trim().toUpperCase();
-    if (!merke) return null;
+    if (!merke) return { status: 'ERROR' }; // svar uten merke er ikke et brukbart treff
     const regDato = k.forstegangsregistrering?.registrertForstegangNorgeDato ?? '';
     const fg = k.godkjenning?.forstegangsGodkjenning;
     // Årsmodell/årgang: SVVs forstegangRegistrertDato er bilens FØRSTE registrering
@@ -150,7 +171,7 @@ async function svvOppslag(
       ? null
       : bruktimport?.importland?.landNavn
         ?? (importLandKode ? LAND_NAVN[importLandKode] ?? importLandKode : null);
-    return {
+    return { status: 'MATCH', bil: {
       merke,
       modell,
       aar,
@@ -160,10 +181,10 @@ async function svvOppslag(
       forstegangsregistrert: regDato || null,
       import: importBrukt,
       importLand,
-    };
+    } };
   } catch (e) {
     console.error('SVV-oppslag feilet:', e instanceof Error ? e.message : String(e));
-    return null;
+    return { status: 'ERROR' };
   } finally {
     clearTimeout(t);
   }
