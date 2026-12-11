@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { handleVoiceRoute, checkVoiceOfferGate, approveVoiceInquiry, getVoiceOfferState, VOICE_LIMITS, telefonInfo, GLASS_POSITIONS, GLASS_POSITION_LABELS } from '../src/voice.ts';
+import { handleVoiceRoute, checkVoiceOfferGate, approveVoiceInquiry, getVoiceOfferState, VOICE_LIMITS, voiceApprovalErrorHttp, telefonInfo, GLASS_POSITIONS, GLASS_POSITION_LABELS } from '../src/voice.ts';
 import { handleOpsManualRoute } from '../src/ops-manual-routes.ts';
 import { svvLookup, svvLookupTyped } from '../src/svv.ts';
 import { _resetCache } from '../src/kill-switch.ts';
@@ -77,8 +77,8 @@ function mockSvv(handler) {
 }
 const svvSvar = (liste) => ({ ok: true, status: 200, json: async () => ({ kjoretoydataListe: liste }) });
 
-async function call(env, path, body, secret = SECRET) {
-  const headers = { 'Content-Type': 'application/json' };
+async function call(env, path, body, secret = SECRET, extraHeaders = {}) {
+  const headers = { 'Content-Type': 'application/json', ...extraHeaders };
   if (secret) headers['x-voice-tool-secret'] = secret;
   const r = await handleVoiceRoute(new Request(`https://finnbilglass.no${path}`, {
     method: 'POST', headers, body: JSON.stringify(body),
@@ -429,4 +429,342 @@ test('ugyldige/uventede glassverdier avvises', async () => {
     assert.equal((await submit(f.env, { conversation_id: `conv_glass_${i}`, glass_position: v })).status, 400, String(v));
   }
   assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM beta_inquiries').get().n, 0);
+});
+
+test('syntetiske/delvise lookup-felter blir aldri «current»; reg.nr.-mismatch er 409', async () => {
+  const f = fixture();
+  const restore = mockSvv(() => svvSvar([svvBil()]));
+  try {
+    // {lookup_id: null, version: 0} uten oppslag: synlig UNVERIFIED-sak,
+    // aldri et gjeldende oppslag (og ikke en tapt kunde).
+    const a = await submit(f.env, {
+      conversation_id: 'conv_synt_1', registration: 'AB12345',
+      lookup_id: null, version: 0, vehicle_confirmed: true, glass_position: 'WINDSHIELD',
+    });
+    assert.equal(a.status, 201);
+    assert.equal(a.body.verification_status, 'UNVERIFIED');
+    assert.equal((await checkVoiceOfferGate(f.db, a.body.inquiry_id)).allowed, false);
+
+    // Inkonsistent rad (MATCH, men lookup_id NULL) kan heller ikke bekreftes
+    // med syntetiske felter.
+    f.sqlite.prepare(
+      "INSERT INTO voice_calls (conversation_id, registration, lookup_id, lookup_status, vehicle_json, version, created_at, updated_at) VALUES ('conv_synt_2','AB12345',NULL,'MATCH',?,0,1,1)",
+    ).run(JSON.stringify({ make: 'TOYOTA', model: 'COROLLA', year: 2019 }));
+    const b = await submit(f.env, { conversation_id: 'conv_synt_2', lookup_id: null, version: 0, vehicle_confirmed: true });
+    assert.equal(b.body.verification_status, 'UNVERIFIED');
+    assert.equal((await checkVoiceOfferGate(f.db, b.body.inquiry_id)).allowed, false);
+
+    // Ugyldige former er som utelatt oppslag, aldri current.
+    const c = await submit(f.env, { conversation_id: 'conv_synt_3', lookup_id: 123, version: '1', vehicle_confirmed: true });
+    assert.equal(c.body.verification_status, 'UNVERIFIED');
+
+    // Reelt påstått, men delvis/foreldet oppslag er 409 — modellen tror da
+    // en bil er bekreftet som serveren ikke kan gå god for.
+    const l = (await lookup(f.env, 'conv_synt_4', 'AB12345')).body;
+    for (const delvis of [
+      { lookup_id: l.lookup_id },
+      { version: l.version },
+      { lookup_id: l.lookup_id, version: 0 },
+      { lookup_id: '', version: l.version },
+      { lookup_id: l.lookup_id, version: 1.5 },
+    ]) {
+      const r = await submit(f.env, { conversation_id: 'conv_synt_4', vehicle_confirmed: true, ...delvis });
+      assert.equal(r.status, 409, JSON.stringify(delvis));
+      assert.equal(r.body.status, 'STALE_LOOKUP');
+    }
+    assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM beta_inquiries WHERE session_id='conv_synt_4'").get().n, 0);
+    const ok = await submit(f.env, { conversation_id: 'conv_synt_4', lookup_id: l.lookup_id, version: l.version, vehicle_confirmed: true });
+    assert.equal(ok.body.verification_status, 'CUSTOMER_CONFIRMATION_CLAIMED');
+
+    // Oppgitt reg.nr. som ikke er oppslagets: 409, ingen sak.
+    const l2 = (await lookup(f.env, 'conv_synt_5', 'AB12345')).body;
+    const feil = await submit(f.env, {
+      conversation_id: 'conv_synt_5', registration: 'CD67890',
+      lookup_id: l2.lookup_id, version: l2.version, vehicle_confirmed: true,
+    });
+    assert.equal(feil.status, 409);
+    assert.equal(feil.body.status, 'REGISTRATION_MISMATCH');
+    assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM beta_inquiries WHERE session_id='conv_synt_5'").get().n, 0);
+    const riktig = await submit(f.env, {
+      conversation_id: 'conv_synt_5', registration: 'ab 12345',
+      lookup_id: l2.lookup_id, version: l2.version, vehicle_confirmed: true,
+    });
+    assert.equal(riktig.status, 201);
+  } finally { restore(); }
+});
+
+test('to samtidige oppslag i samme samtale: CAS-taperen får 409 og overskriver ikke vinneren', async () => {
+  const f = fixture();
+  let restore = mockSvv(() => svvSvar([svvBil()]));
+  const forste = (await lookup(f.env, 'conv_race_3', 'AB12345')).body;
+  restore();
+  assert.equal(forste.version, 1);
+  // Barriere: begge oppslagene har lest versjon 1 og står i SVV-kallet før
+  // noen får skrive, så kappløpet er deterministisk, ikke timing-avhengig.
+  let ankommet = 0;
+  let slipp;
+  const barriere = new Promise((r) => { slipp = r; });
+  restore = mockSvv(async (url) => {
+    if (++ankommet === 2) slipp();
+    await barriere;
+    return svvSvar([url.includes('CD67890') ? svvBil('FORD', 'FOCUS') : svvBil('VOLVO', 'V70')]);
+  });
+  try {
+    const [x, y] = await Promise.all([
+      lookup(f.env, 'conv_race_3', 'CD67890'),
+      lookup(f.env, 'conv_race_3', 'EF11111'),
+    ]);
+    const vinner = x.status === 200 ? x : y;
+    const taper = x.status === 200 ? y : x;
+    assert.equal(vinner.status, 200);
+    assert.equal(taper.status, 409);
+    assert.equal(taper.body.status, 'CONCURRENT_LOOKUP');
+    assert.equal(vinner.body.version, 2);
+    const rad = f.sqlite.prepare('SELECT * FROM voice_calls').get();
+    assert.equal(rad.version, 2);
+    assert.equal(rad.lookup_id, vinner.body.lookup_id);
+    assert.equal(rad.registration, vinner.body.make === 'FORD' ? 'CD67890' : 'EF11111');
+    assert.equal(JSON.parse(rad.vehicle_json).make, vinner.body.make);
+  } finally { restore(); }
+});
+
+test('SVV AMBIGUOUS og timeout/ERROR: ingen VIN eller feildetaljer ut, sakene er UNVERIFIED', async () => {
+  // Ekte timeout-sti: fetch svarer aldri, AbortController avbryter.
+  let restore = mockSvv((url, opts) => new Promise((_, rej) => {
+    opts.signal.addEventListener('abort', () => rej(Object.assign(new Error('avbrutt'), { name: 'AbortError' })));
+  }));
+  assert.equal((await svvLookupTyped('AB12345', 'k', 20)).status, 'ERROR');
+  restore();
+
+  const f = fixture();
+  restore = mockSvv(() => svvSvar([svvBil(), svvBil('FORD', 'FOCUS')]));
+  try {
+    const amb = await lookup(f.env, 'conv_svv_1', 'AB12345');
+    assert.equal(amb.body.status, 'AMBIGUOUS');
+    assert.equal(amb.body.make, null);
+    assert.equal(amb.body.model, null);
+    assert.doesNotMatch(JSON.stringify(amb.body), new RegExp(`${VIN}|TOYOTA|FORD`));
+    const r = await submit(f.env, {
+      conversation_id: 'conv_svv_1', lookup_id: amb.body.lookup_id, version: amb.body.version,
+      vehicle_confirmed: true, glass_position: 'WINDSHIELD',
+    });
+    assert.equal(r.body.verification_status, 'UNVERIFIED');
+    assert.equal((await checkVoiceOfferGate(f.db, r.body.inquiry_id)).allowed, false);
+  } finally { restore(); }
+
+  restore = mockSvv(() => { throw new Error('syntetisk-svv-detalj-XYZ'); });
+  try {
+    const feil = await lookup(f.env, 'conv_svv_2', 'AB12345');
+    assert.equal(feil.body.status, 'ERROR');
+    assert.doesNotMatch(JSON.stringify(feil.body), /syntetisk-svv-detalj-XYZ/);
+    const r = await submit(f.env, {
+      conversation_id: 'conv_svv_2', lookup_id: feil.body.lookup_id, version: feil.body.version,
+      vehicle_confirmed: true,
+    });
+    assert.equal(r.body.verification_status, 'UNVERIFIED');
+    assert.equal((await checkVoiceOfferGate(f.db, r.body.inquiry_id)).allowed, false);
+    const alt = JSON.stringify([
+      f.sqlite.prepare('SELECT * FROM voice_calls').all(),
+      f.sqlite.prepare('SELECT * FROM beta_inquiries').all(),
+    ]);
+    assert.doesNotMatch(alt, new RegExp(`${VIN}|syntetisk-svv-detalj-XYZ`));
+  } finally { restore(); }
+});
+
+test('IP-nødbrems: kun autentisert, per rute, romslig, hashet IP, vindu nulles, DB-feil er lukket', async () => {
+  const f = fixture();
+  const restore = mockSvv(() => svvSvar([svvBil()]));
+  const ip = { 'cf-connecting-ip': '192.0.2.10' }; // TEST-NET, syntetisk
+  try {
+    // Uautentiserte kan verken bruke opp eller måle vinduet.
+    for (let i = 0; i < 3; i++) {
+      assert.equal((await call(f.env, '/api/voice/lookup-registration', { conversation_id: 'conv_ip_0', registration: 'AB12345' }, 'feil', ip)).status, 401);
+    }
+    assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM voice_rate_limits').get().n, 0);
+
+    assert.equal((await call(f.env, '/api/voice/lookup-registration', { conversation_id: 'conv_ip_1', registration: 'AB12345' }, SECRET, ip)).status, 200);
+    const rad = f.sqlite.prepare('SELECT * FROM voice_rate_limits').get();
+    assert.equal(rad.route, 'lookup');
+    assert.equal(rad.count, 1);
+    assert.doesNotMatch(JSON.stringify(rad), /192\.0\.2\.10/); // rå IP lagres aldri
+
+    // Fullt lookup-vindu: 429 før noe skrives, men submit-ruten og andre
+    // IP-er har egne tellere (delt ElevenLabs-IP rammer ikke alt).
+    f.sqlite.prepare('UPDATE voice_rate_limits SET count = ?').run(VOICE_LIMITS.lookupsPerIpWindow);
+    const blokkert = await call(f.env, '/api/voice/lookup-registration', { conversation_id: 'conv_ip_2', registration: 'AB12345' }, SECRET, ip);
+    assert.equal(blokkert.status, 429);
+    assert.equal(blokkert.body.status, 'RATE_LIMITED');
+    assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM voice_calls WHERE conversation_id='conv_ip_2'").get().n, 0);
+    assert.equal((await call(f.env, '/api/voice/submit-inquiry', { conversation_id: 'conv_ip_3', name: 'Syntetisk Testkunde', phone: '40000000', wants_human: true }, SECRET, ip)).status, 201);
+    assert.equal((await call(f.env, '/api/voice/lookup-registration', { conversation_id: 'conv_ip_4', registration: 'AB12345' }, SECRET, { 'cf-connecting-ip': '192.0.2.11' })).status, 200);
+    // Uten CF-Connecting-IP (lokalt) gjelder secret + samtale-grenser alene.
+    assert.equal((await lookup(f.env, 'conv_ip_5', 'AB12345')).status, 200);
+
+    // Utløpt vindu nulles i samme atomiske UPSERT.
+    f.sqlite.prepare("UPDATE voice_rate_limits SET window_start = 0 WHERE route='lookup'").run();
+    assert.equal((await call(f.env, '/api/voice/lookup-registration', { conversation_id: 'conv_ip_6', registration: 'AB12345' }, SECRET, ip)).status, 200);
+    assert.equal(f.sqlite.prepare("SELECT count FROM voice_rate_limits WHERE route='lookup' ORDER BY window_start DESC").get().count, 1);
+
+    // DB-feil feiler lukket (500 uten detaljer), den åpner ikke grensen.
+    f.sqlite.exec('DROP TABLE voice_rate_limits');
+    const feil = await call(f.env, '/api/voice/lookup-registration', { conversation_id: 'conv_ip_7', registration: 'AB12345' }, SECRET, ip);
+    assert.equal(feil.status, 500);
+    assert.deepEqual(feil.body, { status: 'ERROR' });
+  } finally { restore(); }
+});
+
+/** Full HTTP-OPS: syntetisk RSA-nøkkel + mocket Access-JWKS, samme mønster
+ *  som tests/ops-manual-access.test.mjs. Beviser ruten ende til ende lokalt;
+ *  ekte Cloudflare Access (team/AUD/headers i prod) er fortsatt uprøvd her. */
+async function opsFixture(opts) {
+  const f = fixture(opts);
+  f.sqlite.exec(sql('../migrations/release/0040_ops_manual_offer_order.sql'));
+  f.sqlite.exec(sql('../migrations/release/0041_ops_staff_invites_activity.sql'));
+  f.sqlite.exec(sql('../migrations/release/0044_ops_offer_outbox.sql'));
+  f.sqlite.prepare(
+    "INSERT INTO ops_staff_memberships (email, role, status, invited_by, invited_at, accepted_at) VALUES ('ansatt@eksempel.no','OPERATOR','ACTIVE','admin@eksempel.no',1,1)",
+  ).run();
+  const AUD = 'syntetisk-ops-access-audience-123456';
+  const kp = await crypto.subtle.generateKey(
+    { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+    true, ['sign', 'verify']);
+  const jwk = await crypto.subtle.exportKey('jwk', kp.publicKey);
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const naa = Math.floor(Date.now() / 1000);
+  const input = b64({ alg: 'RS256', kid: 'syntetisk-nokkel', typ: 'JWT' }) + '.' + b64({
+    iss: 'https://example-team.cloudflareaccess.com', aud: [AUD],
+    exp: naa + 900, iat: naa - 10, nbf: naa - 10,
+    email: 'ansatt@eksempel.no', sub: 'syntetisk-ansatt-1',
+  });
+  const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', kp.privateKey, new TextEncoder().encode(input));
+  const token = input + '.' + Buffer.from(sig).toString('base64url');
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url) => String(url).includes('/cdn-cgi/access/certs')
+    ? new Response(JSON.stringify({ keys: [{ ...jwk, kid: 'syntetisk-nokkel', alg: 'RS256', use: 'sig' }] }), { status: 200 })
+    : svvSvar([svvBil()]);
+  const env = {
+    ...f.env, ENVIRONMENT: 'staging', OPS_MANUAL_ORDERS_ENABLED: 'true',
+    OPS_STAFF_PORTAL_ENABLED: 'true',
+    OPS_ACCESS_TEAM_DOMAIN: 'example-team.cloudflareaccess.com', OPS_ACCESS_AUD: AUD,
+  };
+  const ops = async (method, path, body) => {
+    const r = await handleOpsManualRoute(new Request(`https://finnbilglass.no${path}`, {
+      method,
+      headers: {
+        'Content-Type': 'application/json', Origin: 'https://finnbilglass.no',
+        'X-FBG-Manual-Intent': '1', 'Cf-Access-Jwt-Assertion': token,
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }), env);
+    return { status: r.status, body: await r.json() };
+  };
+  return { ...f, env, ops, restore: () => { globalThis.fetch = original; } };
+}
+const TILBUD = {
+  sku: 'SYNTETISK-1', fitmentEvidenceRef: 'syntetisk grunnlag for glassvalg',
+  totalMinor: 100000, deliveryNote: 'Syntetisk frakt', equipment: {},
+};
+
+test('full HTTP: tilbud blokkert før godkjenning, godkjent i OPS, så tilbud + audit', async () => {
+  const f = await opsFixture();
+  try {
+    const l = (await lookup(f.env, 'conv_http_1', 'AB12345')).body;
+    const sak = await submit(f.env, {
+      conversation_id: 'conv_http_1', lookup_id: l.lookup_id, version: l.version,
+      vehicle_confirmed: true, glass_position: 'WINDSHIELD',
+    });
+    assert.equal(sak.body.verification_status, 'CUSTOMER_CONFIRMATION_CLAIMED');
+    const id = sak.body.inquiry_id;
+
+    const forst = await f.ops('GET', `/api/ops/manual/inquiries/${id}/offers`);
+    assert.equal(forst.body.voice.blocked, true);
+    const blokkert = await f.ops('POST', `/api/ops/manual/inquiries/${id}/offers`, TILBUD);
+    assert.equal(blokkert.status, 409);
+    assert.equal(blokkert.body.error, 'TELEFON_MANGLER_MENNESKELIG_GODKJENNING');
+    assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM ops_manual_offers').get().n, 0);
+
+    // actorEmail i body ignoreres: ansatt kommer fra verifisert Access-JWT.
+    const godkjent = await f.ops('POST', `/api/ops/manual/inquiries/${id}/voice-approval`, {
+      manualRegistrationCheckConfirmed: true,
+      reason: 'Reg.nr. og bil sjekket manuelt i OPS',
+      actorEmail: 'falsk@eksempel.no',
+    });
+    assert.equal(godkjent.status, 200);
+    assert.equal(godkjent.body.voice.verification_status, 'HUMAN_VERIFIED');
+    assert.equal(godkjent.body.voice.human_approved_by, 'ansatt@eksempel.no');
+    assert.equal(godkjent.body.voice.blocked, false);
+
+    const etter = await f.ops('GET', `/api/ops/manual/inquiries/${id}/offers`);
+    assert.equal(etter.body.voice.blocked, false);
+    const tilbud = await f.ops('POST', `/api/ops/manual/inquiries/${id}/offers`, TILBUD);
+    assert.equal(tilbud.status, 201);
+    const rad = f.sqlite.prepare('SELECT * FROM ops_manual_offers').get();
+    assert.equal(rad.inquiry_id, id);
+    assert.equal(rad.created_by, 'ansatt@eksempel.no');
+    const audit = f.sqlite.prepare("SELECT * FROM ops_staff_activity WHERE action='OFFER_CREATED'").get();
+    const detaljer = JSON.parse(audit.details_json);
+    assert.equal(detaljer.voice_human_approval.approved_by, 'ansatt@eksempel.no');
+    assert.equal(detaljer.voice_human_approval.lookup_status, 'MATCH');
+    assert.match(detaljer.voice_human_approval.reason, /sjekket manuelt/);
+  } finally { f.restore(); }
+});
+
+test('presise godkjenningsfeil over HTTP: 400/404/409/503 med feilkode og egen melding', async () => {
+  const f = await opsFixture();
+  try {
+    const sak = await submit(f.env, { conversation_id: 'conv_http_2', registration: 'AB12345', wants_human: true });
+    const id = sak.body.inquiry_id;
+    f.sqlite.prepare("INSERT INTO beta_inquiries (navn, kontakt) VALUES ('Syntetisk Web','40000000')").run();
+    const webId = f.sqlite.prepare('SELECT MAX(id) id FROM beta_inquiries').get().id;
+    f.sqlite.prepare("INSERT INTO beta_inquiries (navn, kontakt, glass_request_json) VALUES ('Syntetisk','40000000','{ugyldig')").run();
+    const ugyldigId = f.sqlite.prepare('SELECT MAX(id) id FROM beta_inquiries').get().id;
+    const gyldig = { manualRegistrationCheckConfirmed: true, reason: 'Reg.nr. sjekket manuelt i OPS' };
+
+    const tilfeller = [
+      [id, { reason: gyldig.reason }, 400, 'MANUELL_REGNR_SJEKK_PAKREVD'],
+      [id, { manualRegistrationCheckConfirmed: true, reason: 'kort' }, 400, 'BEGRUNNELSE_PAKREVD'],
+      [999999, gyldig, 404, 'SAK_IKKE_FUNNET'],
+      [webId, gyldig, 409, 'IKKE_TELEFONSAK'],
+      [ugyldigId, gyldig, 409, 'UGYLDIG_SAKSDATA'],
+    ];
+    const meldinger = new Set();
+    for (const [sakId, body, status, error] of tilfeller) {
+      const r = await f.ops('POST', `/api/ops/manual/inquiries/${sakId}/voice-approval`, body);
+      assert.equal(r.status, status, error);
+      assert.equal(r.body.error, error);
+      assert.ok(r.body.message, error);
+      meldinger.add(r.body.message);
+    }
+    assert.equal(meldinger.size, tilfeller.length); // ingen statisk fellesmelding
+    assert.equal((await checkVoiceOfferGate(f.db, id)).allowed, false);
+  } finally { f.restore(); }
+
+  // Telefonsak uten 0047-tabell: utilgjengelig, ikke konflikt.
+  const uten = await opsFixture({ voiceTable: false });
+  try {
+    uten.sqlite.prepare("INSERT INTO beta_inquiries (regnr, navn, kontakt, glass_request_json) VALUES ('AB12345','Syntetisk','40000000','{\"source\":\"telefon\"}')").run();
+    const r = await uten.ops('POST', '/api/ops/manual/inquiries/1/voice-approval', {
+      manualRegistrationCheckConfirmed: true, reason: 'Reg.nr. sjekket manuelt i OPS',
+    });
+    assert.equal(r.status, 503);
+    assert.equal(r.body.error, 'TELEFON_VERIFISERING_UTILGJENGELIG');
+  } finally { uten.restore(); }
+
+  assert.equal(voiceApprovalErrorHttp('ANSATT_MANGLER').status, 401);
+  assert.equal(voiceApprovalErrorHttp('TELEFON_VERIFISERING_MANGLER').status, 409);
+  assert.equal(voiceApprovalErrorHttp('NOE_UKJENT').status, 409);
+});
+
+test('OPS-UI: godkjent telefonsak får oppdatert badge, ikke stale intake-badge', async () => {
+  const html = await operationsCenterUi().text();
+  assert.match(html, /data-voice-badge/);
+  assert.match(html, /setAttribute\('data-inquiry',i\.id\)/);
+  assert.match(html, /if\(i\.telefon\)await refreshVoiceBadge\(i\.id\)/);
+  assert.match(html, /Telefon · manuelt godkjent/);
+  // Blokkert/feilet status rører aldri badgen (fail closed i visningen også).
+  assert.match(html, /!v\|\|v\.blocked\)return/);
+  // Etter godkjenning: åpen detalj lastes på nytt og badgen settes fra svaret.
+  assert.match(html, /action==='voice-approval'.*await openInquiry\(iid\);oppdaterTelefonBadge\(iid,d\.voice\)/s);
+  const script = html.split('<script>')[1].split('</script>')[0];
+  assert.doesNotThrow(() => new Function(script));
 });

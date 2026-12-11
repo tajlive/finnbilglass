@@ -14,7 +14,8 @@ Alt er inert som standard: rutene svarer 404 med mindre **begge** er satt.
    manuelt med egen godkjenning og kontrollpunkter (som 0040/0041/0044).
    Den ligger i `proposed/` fordi wrangler kun skanner `migrations/` på
    toppnivå; `_status.json` dekker bare de 11 rekonstruerte filene og er
-   derfor ikke rørt. Additiv: én ny tabell, gamle `voice_sessions`/
+   derfor ikke rørt. Additiv: to nye tabeller (`voice_calls` +
+   `voice_rate_limits`), gamle `voice_sessions`/
    `voice_drafts` (0029/0030) og alle historiske rader urørt.
 2. `VOICE_TOOLS_ENABLED=true` (Worker-variabel).
 3. `VOICE_TOOL_SECRET` som Worker-secret. Verdien skal aldri i repo, chat
@@ -30,7 +31,18 @@ i `src/voice.ts`): body maks 8192 bytes (413, sjekket på content-length og
 faktiske bytes før JSON-parse; manglende/ugyldig body = 400), maks 5
 SVV-oppslag og 10 validerte submit-forsøk per samtale (429 `RATE_LIMITED`;
 atomiske tellere i D1, idempotente retries etter opprettet sak telles ikke).
-Ingen IP-/telefon-limit i fase 1 — secret + kill switch er ytre vern.
+I tillegg en romslig IP-nødbrems per rute: 300 oppslag / 150 submit per
+10 minutter, kun for secret-autentiserte kall på kjente ruter (uautentiserte
+avvises før telling, så ingen kan bruke opp vinduet for oss). ElevenLabs kan
+kalle fra delte egress-IP-er, men telleren ser bare våre egne autentiserte
+kall, og grensene er langt over pilotvolum — den skal bare stoppe en løpsk
+agent eller lekket secret som finner på nye `conversation_id`-er. Egen
+`voice_rate_limits` i samme foreslåtte 0047 (bevisst ikke web-telleren i
+0019 med 5/10 min, ingen KV/ny infra); rå IP lagres aldri, nøkkelen er
+HMAC-SHA-256 med verktøy-secreten. Én atomisk UPSERT teller og nuller utløpte
+vinduer. Manglende `CF-Connecting-IP` (lokalt) hopper over IP-grensen;
+DB-feil er 500 (fail closed, rutene avhenger uansett av 0047). Ingen
+telefonnummer-limit; secret + kill switch er fortsatt ytre vern.
 
 ### `POST /api/voice/lookup-registration`
 
@@ -68,8 +80,13 @@ Merk: SVV-året er første registrering/godkjenning, ikke garantert
   (`ALREADY_CREATED` med samme `inquiry_id`; `client_request_id`-unikheten
   fra 0035 er det atomiske vernet). `session_id = conversation_id`.
 - Bilen hentes fra eget lagret oppslag; bilfelter fra modellen ignoreres.
-  Oppgitt, men foreldet `lookup_id`/`version` = 409 `STALE_LOOKUP`;
-  utelatt lookup gir synlig utrygg sak i stedet for en tapt kunde.
+  Gjeldende oppslag krever begge feltene i riktig form (ikke-tom
+  `lookup_id`-streng + positiv heltallsversjon) pluss et ekte lagret
+  oppslag: syntetiske felter som `{lookup_id: null, version: 0}` kan aldri
+  bli «current», de telles som utelatt oppslag og gir synlig utrygg sak i
+  stedet for en tapt kunde. Reelt påstått, men delvis/foreldet oppslag =
+  409 `STALE_LOOKUP`; oppgitt reg.nr. som ikke er oppslagets = 409
+  `REGISTRATION_MISMATCH`.
 - Verifiseringsstatus: `CUSTOMER_CONFIRMATION_CLAIMED` (gjeldende `MATCH`
   + `vehicle_confirmed` + ikke `wants_human`), `LOOKUP_MATCH` (treff uten
   påstått bekreftelse) eller `UNVERIFIED`. `vehicle_confirmed` er et
@@ -113,7 +130,10 @@ mot kontoens UI når det settes opp — ikke verifisert her.
   kilde, AI-status, oppslagsstatus, glass + etikett, kundens ord,
   menneskeønske) eller `null`. Badge: «Telefon · krever manuell
   godkjenning». Autoritativ status kommer fra `voice_calls` via manuell
-  salgs-GET (`voice`).
+  salgs-GET (`voice`): saksdetaljen henter den og viser grønn «manuelt
+  godkjent»-badge for godkjente saker (feilet henting lar «krever manuell
+  godkjenning» stå), og etter en godkjenning lastes åpen detalj på nytt.
+  Listen viser fortsatt intake-badgen.
 - Sperren (`checkVoiceOfferGate`) avgjør kilde fra
   `beta_inquiries.glass_request_json` først: web er uendret (også uten
   0047). Telefonsak er **fail closed** — DB-feil, manglende voice-rad/
@@ -127,6 +147,9 @@ mot kontoens UI når det settes opp — ikke verifisert her.
   begrunnelse på voice-raden og et tidslinje-event i én transaksjon;
   godkjenningen gjentas i `details_json` på `OFFER_CREATED`-audit.
   Manglende voice-rad kan reddes av mennesket her, aldri automatisk.
+  Feil er presise, med feilkode i svaret: 400 manglende manuell sjekk/
+  begrunnelse, 404 ukjent sak, 503 utilgjengelig verifisering, 409
+  konflikt/ikke-telefon/uleselig saksdata (`voiceApprovalErrorHttp`).
 - OPS-UI i tilbudsdelen viser hvorfor saken er blokkert, avkrysning for
   manuell reg.nr.-sjekk, begrunnelsesfelt og godkjenningsknapp — eller
   hvem som godkjente, når og hvorfor. AI-en har ingen rute hit.
@@ -137,9 +160,12 @@ SMS/token-lenke/bildeopplasting for telefon (fase 2, venter på skriftlig
 nummer-/leverandørrute), nummerkjøp/portering, ElevenLabs-konfigurasjon,
 transkriptlagring, overføring til menneske, secrets, migrasjonsanvendelse,
 deploy. Personvern (opptak av/på, lagringstid) og SVV-vilkår for talebruk
-må avklares før ekte kunder. Rate-limit er kun per samtale (over), ikke
-per IP/telefonnummer; secret + kill switch er ytre vern i pilot.
+må avklares før ekte kunder. Ingen rate-limit per telefonnummer.
 Samtidighet er testet med lokal SQLite-wrapper som serialiserer batcher
-slik D1 gjør én batch atomisk — ekte D1-samtidighet er ikke bevist her.
+slik D1 gjør én batch atomisk (også CAS-taper ved samtidige oppslag og
+UPSERT-telleren) — ekte D1-samtidighet og `RETURNING` mot D1 er ikke bevist
+her. Tilbudssperren er testet fullt over HTTP med syntetisk Access-JWT og
+mocket JWKS; ekte Cloudflare Access (team/AUD/headers) og ElevenLabs sine
+egress-IP-er er fortsatt uprøvd til staging.
 
 Tester: `npm run test:voice` (også i `npm run qa`), syntetiske data.

@@ -7,7 +7,7 @@ import { recogniseInvitedStaff } from './ops-staff';
 import { recordCustomerAcceptance, createOrderFromAcceptedOffer, recordPortalPaymentLink } from './ops-manual-order';
 import { sendQueuedOffer, reconcileOfferSend, type OfferForSend } from './ops-offer-outbox';
 import { validateManualOfferPayload } from './ops-offer-validation';
-import { checkVoiceOfferGate, getVoiceOfferState, approveVoiceInquiry } from './voice';
+import { checkVoiceOfferGate, getVoiceOfferState, approveVoiceInquiry, voiceApprovalErrorHttp } from './voice';
 
 type Row = Record<string, unknown>;
 const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json;charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
@@ -40,7 +40,11 @@ export async function handleOpsManualRoute(request:Request,env:Env):Promise<Resp
     // Access + ansattregister); actor kommer aldri fra body. AI-verktøyene
     // har ingen rute hit.
     const result=await approveVoiceInquiry(env.FINNBILGLASS_DB,Number(voiceApproval[1]),{actorEmail:staff.email,manualRegistrationCheckConfirmed:payload.manualRegistrationCheckConfirmed,reason:payload.reason});
-    return result.ok?json({ok:true,voice:result.state}):json({ok:false,error:result.error,message:'Godkjenning krever bekreftet manuell reg.nr.-sjekk og begrunnelse (10–500 tegn).'},409);
+    if(result.ok)return json({ok:true,voice:result.state});
+    // Presis feil, ikke én statisk 409: 400 manglende sjekk/begrunnelse,
+    // 404 ukjent sak, 503 utilgjengelig verifisering, 409 konflikt/ikke-telefon.
+    const feil=voiceApprovalErrorHttp(result.error);
+    return json({ok:false,error:result.error,message:feil.message},feil.status);
   }
   const create=/^\/api\/ops\/manual\/inquiries\/(\d+)\/offers$/.exec(path);
   if(create){

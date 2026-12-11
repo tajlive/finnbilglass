@@ -81,9 +81,21 @@ export const VOICE_VERIFICATION_STATUSES = [
   'UNVERIFIED', 'LOOKUP_MATCH', 'CUSTOMER_CONFIRMATION_CLAIMED', 'HUMAN_VERIFIED',
 ] as const;
 export type VoiceVerificationStatus = (typeof VOICE_VERIFICATION_STATUSES)[number];
-/** Enkle, dokumenterte grenser per samtale (ikke per IP/telefon — secret +
- *  kill switch er fortsatt ytre vern). Body er små JSON-objekter. */
-export const VOICE_LIMITS = { maxBodyBytes: 8192, lookupsPerConversation: 5, submitAttemptsPerConversation: 10 } as const;
+/** Enkle, dokumenterte grenser. Per samtale er det strenge vernet; per IP er
+ *  bare en romslig nødbrems mot en løpsk agent eller lekket secret som finner
+ *  på nye conversation_id-er. ElevenLabs kan kalle fra delte egress-IP-er,
+ *  men telleren ser KUN våre egne secret-autentiserte kall (uautentiserte
+ *  avvises før telling), og 300 oppslag / 150 submit per 10 minutter er
+ *  langt over pilotvolum (en samtale bruker maks 5 oppslag). Ingen
+ *  telefonnummer-limit. Body er små JSON-objekter. */
+export const VOICE_LIMITS = {
+  maxBodyBytes: 8192,
+  lookupsPerConversation: 5,
+  submitAttemptsPerConversation: 10,
+  ipWindowMs: 10 * 60 * 1000,
+  lookupsPerIpWindow: 300,
+  submitsPerIpWindow: 150,
+} as const;
 const VALID_CONVERSATION_ID = /^[A-Za-z0-9_-]{8,100}$/;
 /** Samme standardformat som POST /api/regnr. Personlige/uvanlige
  *  kjennemerker går manuell vei (MANUAL_FORMAT), aldri til SVV her. */
@@ -274,9 +286,20 @@ async function submitInquiry(env: Env, b: Record<string, unknown>, ctx?: Executi
   if (submittedRegistration && call.registration && submittedRegistration !== call.registration) {
     return json({ status: 'REGISTRATION_MISMATCH' }, 409);
   }
-  const lookupGiven = b.lookup_id !== undefined || b.version !== undefined;
-  const lookupCurrent = lookupGiven && b.lookup_id === call.lookup_id && b.version === call.version;
-  if (lookupGiven && !lookupCurrent) return json({ status: 'STALE_LOOKUP' }, 409);
+  // Et gjeldende oppslag krever BEGGE feltene i riktig form pluss et ekte
+  // lagret oppslag: {lookup_id: null, version: 0} (slik et verktøyskjema kan
+  // serialisere «ingen oppslag») kan aldri bli «current», heller ikke mot en
+  // inkonsistent rad med lookup_id NULL. Versjoner starter på 1, så 0,
+  // negative og ikke-heltall er aldri en ekte versjon. Syntetiske/tomme
+  // felter telles som utelatt oppslag (synlig UNVERIFIED-sak, ikke en tapt
+  // kunde); et reelt påstått oppslag som er delvis eller foreldet er 409,
+  // fordi modellen da tror en annen bil er bekreftet.
+  const hasLookupId = typeof b.lookup_id === 'string' && b.lookup_id.length > 0;
+  const hasVersion = typeof b.version === 'number' && Number.isInteger(b.version) && b.version > 0;
+  const lookupClaimed = hasLookupId || hasVersion;
+  const lookupCurrent = hasLookupId && hasVersion && call.lookup_id !== null
+    && b.lookup_id === call.lookup_id && b.version === call.version;
+  if (lookupClaimed && !lookupCurrent) return json({ status: 'STALE_LOOKUP' }, 409);
 
   // AI-en kan ALDRI skrive HUMAN_VERIFIED, uansett hvilke felter modellen
   // sender (human_verified/override o.l. leses ikke her i det hele tatt).
@@ -371,6 +394,40 @@ async function submitInquiry(env: Env, b: Record<string, unknown>, ctx?: Executi
   return json({ status: 'CREATED', inquiry_id: inquiryId, verification_status: verification }, 201);
 }
 
+/** Romslig IP-nødbrems (se VOICE_LIMITS), kun for autentiserte kall på kjente
+ *  ruter. Gjenbruker bevisst IKKE inquiry_rate_limits (0019): den er per IP
+ *  alene med 5/10 min for web, så delte tellere ville blokkert telefon.
+ *  Egen tabell i samme foreslåtte 0047 (ingen KV/ny infra, ingen ny
+ *  migrasjon å anvende). Rå IP lagres aldri: nøkkelen er HMAC-SHA-256 med
+ *  verktøy-secreten som nøkkel, så raden ikke kan slås tilbake til en IP
+ *  uten secreten (rotasjon av secret nuller bare vinduene). Én atomisk
+ *  UPSERT med RETURNING teller, også ved samtidige kall. Manglende
+ *  CF-Connecting-IP (lokalt/utenfor Cloudflare) hopper over IP-grensen —
+ *  secret + grenser per samtale gjelder fortsatt, som web-mønsteret i
+ *  src/index.ts. DB-feil kaster videre til 500 (fail closed): rutene er
+ *  uansett avhengige av 0047-tabellene i samme database. */
+async function ipRateLimited(request: Request, env: Env, secret: string, route: 'lookup' | 'submit'): Promise<boolean> {
+  const ip = (request.headers.get('cf-connecting-ip') ?? '').trim();
+  if (!ip || ip.length > 64) return false;
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const digest = await crypto.subtle.sign('HMAC', key, enc.encode(ip));
+  const ipHash = Array.from(new Uint8Array(digest)).map((x) => x.toString(16).padStart(2, '0')).join('');
+  const now = Date.now();
+  const w = VOICE_LIMITS.ipWindowMs;
+  // I SQLite leser CASE-uttrykkene de opprinnelige radverdiene, så et utløpt
+  // vindu nulles til 1 i samme setning som det ellers ville telt opp.
+  const row = await env.FINNBILGLASS_DB.prepare(
+    'INSERT INTO voice_rate_limits (ip_hash, route, window_start, count) VALUES (?, ?, ?, 1) '
+    + 'ON CONFLICT(ip_hash, route) DO UPDATE SET '
+    + 'window_start = CASE WHEN ? - window_start >= ? THEN ? ELSE window_start END, '
+    + 'count = CASE WHEN ? - window_start >= ? THEN 1 ELSE count + 1 END '
+    + 'RETURNING count',
+  ).bind(ipHash, route, now, now, w, now, now, w).first<{ count: number }>();
+  const max = route === 'lookup' ? VOICE_LIMITS.lookupsPerIpWindow : VOICE_LIMITS.submitsPerIpWindow;
+  return (row?.count ?? 1) > max;
+}
+
 /** Ruter: POST /api/voice/lookup-registration | /api/voice/submit-inquiry.
  *  Fail closed: uten flagg eller secret finnes de ikke (404); feil secret
  *  er 401. Ingen CORS — dette er server-til-server, ikke en nettleserflate. */
@@ -380,19 +437,24 @@ export async function handleVoiceRoute(request: Request, env: Env, ctx?: Executi
   if (!(await secretMatches(request.headers.get('x-voice-tool-secret'), env.VOICE_TOOL_SECRET))) {
     return json({ status: 'UNAUTHORISED' }, 401);
   }
-  const parsed = await readBody(request);
-  if (!parsed.ok) return json({ status: parsed.error }, parsed.status);
-  const b = parsed.body;
   const path = new URL(request.url).pathname;
+  const route = path === '/api/voice/lookup-registration' ? 'lookup'
+    : path === '/api/voice/submit-inquiry' ? 'submit' : null;
+  if (!route) return json({ status: 'NOT_FOUND' }, 404);
   try {
-    if (path === '/api/voice/lookup-registration') return await lookupRegistration(env, b);
-    if (path === '/api/voice/submit-inquiry') return await submitInquiry(env, b, ctx);
+    // Etter secret-sjekken, før body-lesing: uautentiserte kan verken bruke
+    // opp vinduet eller måle det, og ugyldige bodies teller også.
+    if (await ipRateLimited(request, env, env.VOICE_TOOL_SECRET, route)) return json({ status: 'RATE_LIMITED' }, 429);
+    const parsed = await readBody(request);
+    if (!parsed.ok) return json({ status: parsed.error }, parsed.status);
+    const b = parsed.body;
+    if (route === 'lookup') return await lookupRegistration(env, b);
+    return await submitInquiry(env, b, ctx);
   } catch (e) {
     // F.eks. manglende 0047-tabell. Aldri detaljer (eller reg.nr.) ut.
     console.error('voice-verktøy feilet:', e instanceof Error ? e.message : String(e));
     return json({ status: 'ERROR' }, 500);
   }
-  return json({ status: 'NOT_FOUND' }, 404);
 }
 
 /** OPS-visning: trekk telefonfeltene ut av glass_request_json (0035).
@@ -558,4 +620,32 @@ export async function approveVoiceInquiry(
   } catch { return { ok: false, error: 'TELEFON_VERIFISERING_UTILGJENGELIG' }; }
   const state = await getVoiceOfferState(db, inquiryId);
   return state && !state.blocked ? { ok: true, state } : { ok: false, error: state?.block_reason ?? 'TELEFON_VERIFISERING_MANGLER' };
+}
+
+/** Presis HTTP-mapping for godkjenningsfeil, så OPS-UI-en (og logger) kan
+ *  skille «fyll inn feltene» fra «saken finnes ikke», «ikke telefonsak» og
+ *  «verifiseringen er utilgjengelig» i stedet for én statisk 409. Selve
+ *  feilkoden sendes alltid med i svaret av ruten; ukjente koder er 409. */
+export function voiceApprovalErrorHttp(error: string): { status: number; message: string } {
+  switch (error) {
+    case 'ANSATT_MANGLER':
+      return { status: 401, message: 'Godkjenning krever en innlogget ansatt.' };
+    case 'MANUELL_REGNR_SJEKK_PAKREVD':
+      return { status: 400, message: 'Bekreft at du har sjekket reg.nr. og bil manuelt før godkjenning.' };
+    case 'BEGRUNNELSE_PAKREVD':
+      return { status: 400, message: 'Begrunnelse for godkjenning må være 10–500 tegn.' };
+    case 'SAK_IKKE_FUNNET':
+      return { status: 404, message: 'Saken finnes ikke.' };
+    case 'TELEFON_VERIFISERING_UTILGJENGELIG':
+      return { status: 503, message: 'Telefonverifiseringen er utilgjengelig akkurat nå. Prøv igjen senere.' };
+    case 'IKKE_TELEFONSAK':
+      return { status: 409, message: 'Dette er ikke en telefonsak, så den trenger ingen telefongodkjenning.' };
+    case 'UGYLDIG_SAKSDATA':
+      return { status: 409, message: 'Saksdataene kan ikke leses, så telefonsaken kan ikke godkjennes automatisk her.' };
+    case 'TELEFON_VERIFISERING_MANGLER':
+    case 'TELEFON_MANGLER_MENNESKELIG_GODKJENNING':
+      return { status: 409, message: 'Telefonsaken er fortsatt ikke dokumentert godkjent. Kontroller saken og prøv igjen.' };
+    default:
+      return { status: 409, message: 'Telefonsaken kunne ikke godkjennes.' };
+  }
 }

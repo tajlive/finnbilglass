@@ -1,6 +1,7 @@
 -- PROPOSAL ONLY. NEVER applied by a deploy or Wrangler automatically.
 -- Telefon-backend fase 1 (docs/telefon-backend.md): én liten tilstandstabell
--- for taleagentens to verktøy, oppå eksisterende beta_inquiries/OPS.
+-- for taleagentens to verktøy, oppå eksisterende beta_inquiries/OPS,
+-- pluss én liten teller for den romslige IP-nødbremsen (src/voice.ts).
 --
 -- Bevisst IKKE gjenbruk av voice_sessions/voice_drafts (0029/0030): de har
 -- ingen conversation-id, versjon, oppslagsstatus eller inquiry-kobling, og
@@ -45,3 +46,17 @@ CREATE TABLE IF NOT EXISTS voice_calls (
      AND human_approval_reason IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS idx_voice_calls_inquiry ON voice_calls(inquiry_id);
+
+-- Romslig IP-nødbrems kun for secret-autentiserte voice-kall (300 oppslag /
+-- 150 submit per 10 min; ElevenLabs kan dele egress-IP, men telleren ser
+-- bare våre egne autentiserte kall). Bevisst IKKE inquiry_rate_limits
+-- (0019, 5/10 min for web, per IP alene). Rå IP lagres aldri: ip_hash er
+-- HMAC-SHA-256 med verktøy-secreten som nøkkel. Én rad per IP-hash + rute,
+-- vinduet nulles i samme atomiske UPSERT som teller.
+CREATE TABLE IF NOT EXISTS voice_rate_limits (
+  ip_hash TEXT NOT NULL,
+  route TEXT NOT NULL CHECK (route IN ('lookup','submit')),
+  window_start INTEGER NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0 CHECK (count >= 0),
+  PRIMARY KEY (ip_hash, route)
+);
