@@ -25,7 +25,12 @@ Alt er inert som standard: rutene svarer 404 med mindre **begge** er satt.
 ## Endepunkter
 
 Server-til-server, ingen CORS. Header på begge: `x-voice-tool-secret: <secret>`
-(konstant-tid-sammenligning; feil/manglende = 401).
+(konstant-tid-sammenligning; feil/manglende = 401). Grenser (`VOICE_LIMITS`
+i `src/voice.ts`): body maks 8192 bytes (413, sjekket på content-length og
+faktiske bytes før JSON-parse; manglende/ugyldig body = 400), maks 5
+SVV-oppslag og 10 validerte submit-forsøk per samtale (429 `RATE_LIMITED`;
+atomiske tellere i D1, idempotente retries etter opprettet sak telles ikke).
+Ingen IP-/telefon-limit i fase 1 — secret + kill switch er ytre vern.
 
 ### `POST /api/voice/lookup-registration`
 
@@ -65,11 +70,17 @@ Merk: SVV-året er første registrering/godkjenning, ikke garantert
 - Bilen hentes fra eget lagret oppslag; bilfelter fra modellen ignoreres.
   Oppgitt, men foreldet `lookup_id`/`version` = 409 `STALE_LOOKUP`;
   utelatt lookup gir synlig utrygg sak i stedet for en tapt kunde.
-- `VERIFIED` bare ved gjeldende `MATCH` + `vehicle_confirmed` + ikke
-  `wants_human`. Det betyr «SVV-treff + bil bekreftet i samtalen», ikke
-  bevis — `vehicle_confirmed` er et argument modellen genererer, og
-  glassvalget sjekkes alltid manuelt før tilbud. Alt annet = `UNVERIFIED`,
-  synlig `NEW`-sak med merking i melding, `glass_request_json` og event.
+- Verifiseringsstatus: `CUSTOMER_CONFIRMATION_CLAIMED` (gjeldende `MATCH`
+  + `vehicle_confirmed` + ikke `wants_human`), `LOOKUP_MATCH` (treff uten
+  påstått bekreftelse) eller `UNVERIFIED`. `vehicle_confirmed` er et
+  argument modellen genererer, så AI-en kan **aldri** skrive
+  `HUMAN_VERIFIED` eller åpne tilbudssperren, uansett ekstra felter.
+  Alle saker er synlige `NEW` med merking i melding, `glass_request_json`
+  og event, og **alle** telefonsaker krever menneskelig OPS-godkjenning
+  før tilbud (eierregel: glassteamet godkjenner alltid manuelt).
+- `glass_position` er AI-klassifisering (`position_source:
+  ai_classification`, `documented_identity: false`), aldri dokumentert
+  glassidentitet; ugyldige/uventede verdier avvises med 400.
 - Skriver `beta_inquiries` + `created`-event + voice-kobling i én batch,
   `glass_request_json` med fast enum + kundens ord, admin-varsel
   best-effort (samme som web; meldingen sier telefon + verifiseringsstatus).
@@ -98,17 +109,27 @@ mot kontoens UI når det settes opp — ikke verifisert her.
 
 ## OPS
 
-- `/api/ops/inquiries` og detalj returnerer `telefon` (kilde,
-  verifiseringsstatus, oppslagsstatus, glass + etikett, kundens ord,
-  menneskeønske) eller `null` for alle andre saker. UI viser badge
-  «Telefon · verifisert/IKKE verifisert · glass» i liste og detalj.
-- Manuell tilbudsopprettelse (`POST /api/ops/manual/inquiries/:id/offers`)
-  blokkeres med 409 `TELEFON_IKKE_VERIFISERT` for utrygge telefonsaker.
-  Overstyring: `unverifiedVoiceOverrideReason` (10–500 tegn) i samme
-  payload; begrunnelsen lagres i `details_json` på den append-only
-  `OFFER_CREATED`-auditraden (0041-CHECK har ingen egen action).
-  Ikke-telefon-saker — og miljøer uten 0047-tabellen — er uendret.
-  NB: overstyringsfeltet har ennå ingen UI-kontroll i tilbudsskjemaet.
+- `/api/ops/inquiries` og detalj returnerer `telefon` (intake-snapshot:
+  kilde, AI-status, oppslagsstatus, glass + etikett, kundens ord,
+  menneskeønske) eller `null`. Badge: «Telefon · krever manuell
+  godkjenning». Autoritativ status kommer fra `voice_calls` via manuell
+  salgs-GET (`voice`).
+- Sperren (`checkVoiceOfferGate`) avgjør kilde fra
+  `beta_inquiries.glass_request_json` først: web er uendret (også uten
+  0047). Telefonsak er **fail closed** — DB-feil, manglende voice-rad/
+  tabell, uleselig saksdata eller manglende godkjenning blokkerer
+  tilbudsopprettelse med 409. Ingen overstyringsparameter på tilbudskallet.
+- Godkjenning er egen autentisert handling:
+  `POST /api/ops/manual/inquiries/:id/voice-approval` (samme Cloudflare
+  Access + ansattregister som øvrig manuell OPS; ansatt tas fra verifisert
+  identitet, aldri body). Krever `manualRegistrationCheckConfirmed: true`
+  og `reason` (10–500 tegn). Skriver `HUMAN_VERIFIED` + ansatt/tid/
+  begrunnelse på voice-raden og et tidslinje-event i én transaksjon;
+  godkjenningen gjentas i `details_json` på `OFFER_CREATED`-audit.
+  Manglende voice-rad kan reddes av mennesket her, aldri automatisk.
+- OPS-UI i tilbudsdelen viser hvorfor saken er blokkert, avkrysning for
+  manuell reg.nr.-sjekk, begrunnelsesfelt og godkjenningsknapp — eller
+  hvem som godkjente, når og hvorfor. AI-en har ingen rute hit.
 
 ## Ikke gjort
 
@@ -116,7 +137,9 @@ SMS/token-lenke/bildeopplasting for telefon (fase 2, venter på skriftlig
 nummer-/leverandørrute), nummerkjøp/portering, ElevenLabs-konfigurasjon,
 transkriptlagring, overføring til menneske, secrets, migrasjonsanvendelse,
 deploy. Personvern (opptak av/på, lagringstid) og SVV-vilkår for talebruk
-må avklares før ekte kunder. Rate-limit per samtale/telefon er ikke bygget;
-secret + kill switch er vernet i pilot.
+må avklares før ekte kunder. Rate-limit er kun per samtale (over), ikke
+per IP/telefonnummer; secret + kill switch er ytre vern i pilot.
+Samtidighet er testet med lokal SQLite-wrapper som serialiserer batcher
+slik D1 gjør én batch atomisk — ekte D1-samtidighet er ikke bevist her.
 
 Tester: `npm run test:voice` (også i `npm run qa`), syntetiske data.

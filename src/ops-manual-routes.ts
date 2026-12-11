@@ -7,7 +7,7 @@ import { recogniseInvitedStaff } from './ops-staff';
 import { recordCustomerAcceptance, createOrderFromAcceptedOffer, recordPortalPaymentLink } from './ops-manual-order';
 import { sendQueuedOffer, reconcileOfferSend, type OfferForSend } from './ops-offer-outbox';
 import { validateManualOfferPayload } from './ops-offer-validation';
-import { checkVoiceOfferGate } from './voice';
+import { checkVoiceOfferGate, getVoiceOfferState, approveVoiceInquiry } from './voice';
 
 type Row = Record<string, unknown>;
 const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json;charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
@@ -29,11 +29,19 @@ export async function handleOpsManualRoute(request:Request,env:Env):Promise<Resp
       const offers=await env.FINNBILGLASS_DB.prepare('SELECT * FROM ops_manual_offers WHERE inquiry_id=? ORDER BY version DESC').bind(inquiryId).all();
       const orders=await env.FINNBILGLASS_DB.prepare('SELECT * FROM ops_manual_orders WHERE inquiry_id=?').bind(inquiryId).all();
       const sendQueue=await env.FINNBILGLASS_DB.prepare("SELECT offer_id,status,provider_message_id,last_error,send_started_at,updated_at FROM ops_offer_outbox WHERE inquiry_id=? ORDER BY created_at DESC").bind(inquiryId).all();
-      return json({ok:true,offers:offers.results||[],orders:orders.results||[],sendQueue:sendQueue.results||[]});
+      return json({ok:true,offers:offers.results||[],orders:orders.results||[],sendQueue:sendQueue.results||[],voice:await getVoiceOfferState(env.FINNBILGLASS_DB,inquiryId)});
     }catch{return json({ok:false,error:'MANUELL_ORDRE_MIGRASJON_MANGLER'},503)}
   }
   if(request.method!=='POST'||!validManualWriteOrigin(request))return json({ok:false,error:'UGYLDIG_FORESPORSEL'},403);
   const payload=await body(request);if(!payload)return json({ok:false,error:'UGYLDIG_JSON'},400);
+  const voiceApproval=/^\/api\/ops\/manual\/inquiries\/(\d+)\/voice-approval$/.exec(path);
+  if(voiceApproval){
+    // Eneste vei til HUMAN_VERIFIED: staff er verifisert over (Cloudflare
+    // Access + ansattregister); actor kommer aldri fra body. AI-verktøyene
+    // har ingen rute hit.
+    const result=await approveVoiceInquiry(env.FINNBILGLASS_DB,Number(voiceApproval[1]),{actorEmail:staff.email,manualRegistrationCheckConfirmed:payload.manualRegistrationCheckConfirmed,reason:payload.reason});
+    return result.ok?json({ok:true,voice:result.state}):json({ok:false,error:result.error,message:'Godkjenning krever bekreftet manuell reg.nr.-sjekk og begrunnelse (10–500 tegn).'},409);
+  }
   const create=/^\/api\/ops\/manual\/inquiries\/(\d+)\/offers$/.exec(path);
   if(create){
     const inquiryId=Number(create[1]);
@@ -41,10 +49,10 @@ export async function handleOpsManualRoute(request:Request,env:Env):Promise<Resp
     if(!validated.ok)return json({ok:false,error:'TILBUDSFELT_UGYLDIG',field:validated.field,message:validated.message},400);
     const {sku,evidence,total,delivery,equipment}=validated;
     const inquiry=await env.FINNBILGLASS_DB.prepare('SELECT id FROM beta_inquiries WHERE id=?').bind(inquiryId).first();if(!inquiry)return json({ok:false,error:'SAK_IKKE_FUNNET'},404);
-    // Telefonsak uten verifisert bil: ingen tilbudsopprettelse uten eksplisitt
-    // overstyring med begrunnelse (src/voice.ts). Ikke-telefon er uendret.
-    const voiceGate=await checkVoiceOfferGate(env.FINNBILGLASS_DB,inquiryId,payload.unverifiedVoiceOverrideReason);
-    if(!voiceGate.allowed)return json({ok:false,error:voiceGate.error,message:'Telefonsaken er ikke verifisert. Sjekk reg.nr. manuelt, eller overstyr med unverifiedVoiceOverrideReason (minst 10 tegn).'},409);
+    // Alle telefonsaker: ingen tilbudsopprettelse uten forutgående dokumentert
+    // menneskelig OPS-godkjenning (src/voice.ts, fail closed). Ikke-telefon er uendret.
+    const voiceGate=await checkVoiceOfferGate(env.FINNBILGLASS_DB,inquiryId);
+    if(!voiceGate.allowed)return json({ok:false,error:voiceGate.error,message:'Telefonsaken mangler menneskelig godkjenning. Sjekk reg.nr. manuelt og godkjenn saken i OPS før tilbud.'},409);
     const offerId=id(),now=Date.now();
     try{
       const version=await env.FINNBILGLASS_DB.prepare('SELECT COALESCE(MAX(version),0)+1 AS version FROM ops_manual_offers WHERE inquiry_id=?').bind(inquiryId).first<{version:number}>();

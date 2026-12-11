@@ -7,14 +7,17 @@
  *  - Serveren stoler bare på sitt eget lagrede oppslag (voice_calls),
  *    aldri på bilfelter modellen sender inn.
  *  - Usikker / ingen treff / «vil snakke med et menneske» blir OGSÅ en
- *    synlig sak i OPS, merket UNVERIFIED. Sperren sitter ved manuell
+ *    synlig sak i OPS, aldri menneskelig verifisert. Sperren sitter ved manuell
  *    tilbudsopprettelse (checkVoiceOfferGate), ikke ved OPS-inngang.
  *  - VIN, resolver, pris, varenummer og IP/geo går aldri til modellen
  *    og logges ikke her. VIN lagres ikke i det hele tatt i voice-flyten.
  *  - `vehicle_confirmed` er et argument modellen selv genererer: nyttig
- *    sekvensdisiplin, ikke bevis. VERIFIED betyr derfor bare «SVV-treff
- *    + bil lest tilbake og bekreftet i samtalen» — glassvalget sjekkes
- *    fortsatt alltid manuelt før tilbud.
+ *    sekvensdisiplin, ikke bevis. AI-en kan høyst registrere
+ *    CUSTOMER_CONFIRMATION_CLAIMED (en påstått kundebekreftelse) eller
+ *    LOOKUP_MATCH/UNVERIFIED. HUMAN_VERIFIED skrives KUN av den
+ *    autentiserte OPS-ruten etter manuell reg.nr.-sjekk med begrunnelse,
+ *    og ALLE telefonsaker er blokkert for tilbud inntil da (eierregel:
+ *    glassteamet godkjenner alltid manuelt før tilbud).
  *
  * Inert uten konfigurasjon: rutene svarer 404 med mindre
  * VOICE_TOOLS_ENABLED='true' OG VOICE_TOOL_SECRET er satt (Worker-secret,
@@ -72,6 +75,15 @@ export function isGlassPosition(v: unknown): v is GlassPosition {
 }
 
 const URGENCY = ['LOW', 'NORMAL', 'HIGH', 'UNKNOWN'] as const;
+/** Verifiseringsmodell. De tre første er de eneste AI-verktøyene kan skrive;
+ *  HUMAN_VERIFIED krever autentisert OPS-ansatt (approveVoiceInquiry). */
+export const VOICE_VERIFICATION_STATUSES = [
+  'UNVERIFIED', 'LOOKUP_MATCH', 'CUSTOMER_CONFIRMATION_CLAIMED', 'HUMAN_VERIFIED',
+] as const;
+export type VoiceVerificationStatus = (typeof VOICE_VERIFICATION_STATUSES)[number];
+/** Enkle, dokumenterte grenser per samtale (ikke per IP/telefon — secret +
+ *  kill switch er fortsatt ytre vern). Body er små JSON-objekter. */
+export const VOICE_LIMITS = { maxBodyBytes: 8192, lookupsPerConversation: 5, submitAttemptsPerConversation: 10 } as const;
 const VALID_CONVERSATION_ID = /^[A-Za-z0-9_-]{8,100}$/;
 /** Samme standardformat som POST /api/regnr. Personlige/uvanlige
  *  kjennemerker går manuell vei (MANUAL_FORMAT), aldri til SVV her. */
@@ -92,6 +104,10 @@ interface VoiceCallRow {
   version: number;
   verification_status: string | null;
   inquiry_id: number | null;
+  submit_attempts: number;
+  human_approved_by: string | null;
+  human_approved_at: number | null;
+  human_approval_reason: string | null;
 }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
@@ -114,15 +130,40 @@ async function secretMatches(given: string | null, expected: string): Promise<bo
   return diff === 0;
 }
 
-async function readBody(request: Request): Promise<Record<string, unknown> | null> {
+type BodyResult = { ok: true; body: Record<string, unknown> } | { ok: false; status: 400 | 413; error: string };
+/** Størrelsesgrense FØR JSON-parse: content-length når den finnes, ellers
+ *  (og uansett) faktiske bytes mens strømmen leses — avbryt ved overskridelse. */
+async function readBody(request: Request): Promise<BodyResult> {
+  const declared = Number(request.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > VOICE_LIMITS.maxBodyBytes) {
+    return { ok: false, status: 413, error: 'BODY_TOO_LARGE' };
+  }
+  if (!request.body) return { ok: false, status: 400, error: 'INVALID_JSON' };
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
   try {
-    const v = await request.json();
-    return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null;
-  } catch { return null; }
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > VOICE_LIMITS.maxBodyBytes) { await reader.cancel(); return { ok: false, status: 413, error: 'BODY_TOO_LARGE' }; }
+      chunks.push(value);
+    }
+  } catch { return { ok: false, status: 400, error: 'INVALID_JSON' }; }
+  if (!total) return { ok: false, status: 400, error: 'INVALID_JSON' };
+  const bytes = new Uint8Array(total);
+  let off = 0; for (const c of chunks) { bytes.set(c, off); off += c.byteLength; }
+  try {
+    const v = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+    return v && typeof v === 'object' && !Array.isArray(v)
+      ? { ok: true, body: v as Record<string, unknown> }
+      : { ok: false, status: 400, error: 'INVALID_JSON' };
+  } catch { return { ok: false, status: 400, error: 'INVALID_JSON' }; }
 }
 
 const getCall = (db: D1Database, id: string) => db.prepare(
-  'SELECT conversation_id, registration, lookup_id, lookup_status, vehicle_json, version, verification_status, inquiry_id FROM voice_calls WHERE conversation_id = ?',
+  'SELECT conversation_id, registration, lookup_id, lookup_status, vehicle_json, version, verification_status, inquiry_id, submit_attempts, human_approved_by, human_approved_at, human_approval_reason FROM voice_calls WHERE conversation_id = ?',
 ).bind(id).first<VoiceCallRow>();
 
 /**
@@ -139,6 +180,9 @@ async function lookupRegistration(env: Env, b: Record<string, unknown>): Promise
   const db = env.FINNBILGLASS_DB;
   const existing = await getCall(db, conversationId);
   if (existing?.inquiry_id) return json({ status: 'ALREADY_SUBMITTED' }, 409);
+  // version teller vellykkede oppslag (CAS under), så grensen holder også
+  // ved samtidige kall: bare én kan ta siste versjon.
+  if ((existing?.version ?? 0) >= VOICE_LIMITS.lookupsPerConversation) return json({ status: 'RATE_LIMITED' }, 429);
 
   let status: LookupStatus;
   let vehicle: VoiceVehicle | null = null;
@@ -217,6 +261,16 @@ async function submitInquiry(env: Env, b: Record<string, unknown>, ctx?: Executi
     if (!call) return json({ status: 'ERROR' }, 500);
     if (call.inquiry_id) return json({ status: 'ALREADY_CREATED', inquiry_id: call.inquiry_id, verification_status: call.verification_status ?? 'UNVERIFIED' });
   }
+  // Rate-limit: atomisk teller, så samtidige kall ikke kan snike forbi.
+  // Idempotente retries etter opprettet sak returnerte over og telles ikke.
+  const attempt = await db.prepare(
+    'UPDATE voice_calls SET submit_attempts = submit_attempts + 1 WHERE conversation_id = ? AND inquiry_id IS NULL AND submit_attempts < ?',
+  ).bind(conversationId, VOICE_LIMITS.submitAttemptsPerConversation).run();
+  if (Number(attempt.meta.changes ?? 0) !== 1) {
+    const winner = await getCall(db, conversationId);
+    if (winner?.inquiry_id) return json({ status: 'ALREADY_CREATED', inquiry_id: winner.inquiry_id, verification_status: winner.verification_status ?? 'UNVERIFIED' });
+    return json({ status: 'RATE_LIMITED' }, 429);
+  }
   if (submittedRegistration && call.registration && submittedRegistration !== call.registration) {
     return json({ status: 'REGISTRATION_MISMATCH' }, 409);
   }
@@ -224,8 +278,12 @@ async function submitInquiry(env: Env, b: Record<string, unknown>, ctx?: Executi
   const lookupCurrent = lookupGiven && b.lookup_id === call.lookup_id && b.version === call.version;
   if (lookupGiven && !lookupCurrent) return json({ status: 'STALE_LOOKUP' }, 409);
 
-  const verified = lookupCurrent && call.lookup_status === 'MATCH' && vehicleConfirmed && !wantsHuman;
-  const verification = verified ? 'VERIFIED' : 'UNVERIFIED';
+  // AI-en kan ALDRI skrive HUMAN_VERIFIED, uansett hvilke felter modellen
+  // sender (human_verified/override o.l. leses ikke her i det hele tatt).
+  const verification: VoiceVerificationStatus =
+    lookupCurrent && call.lookup_status === 'MATCH' && vehicleConfirmed && !wantsHuman
+      ? 'CUSTOMER_CONFIRMATION_CLAIMED'
+      : lookupCurrent && call.lookup_status === 'MATCH' ? 'LOOKUP_MATCH' : 'UNVERIFIED';
   let vehicle: VoiceVehicle | null = null;
   try { if (call.vehicle_json) vehicle = JSON.parse(call.vehicle_json) as VoiceVehicle; } catch { /* ugyldig snapshot = ingen bil */ }
 
@@ -233,6 +291,10 @@ async function submitInquiry(env: Env, b: Record<string, unknown>, ctx?: Executi
     source: 'telefon',
     position: glass,
     position_label: GLASS_POSITION_LABELS[glass],
+    // Glassposisjon er AI-klassifisering av kundens ord, aldri dokumentert
+    // glassidentitet. Ugyldige verdier ble avvist over (400).
+    position_source: 'ai_classification',
+    documented_identity: false,
     customer_words: customerWords || null,
     urgency,
     wants_human: wantsHuman,
@@ -253,7 +315,7 @@ async function submitInquiry(env: Env, b: Record<string, unknown>, ctx?: Executi
     tattVedInnsending: Date.now(),
   });
   const melding = [
-    `Telefonhenvendelse (${verification === 'VERIFIED' ? 'bil bekreftet i samtalen' : 'IKKE verifisert — sjekk reg.nr. manuelt'}).`,
+    `Telefonhenvendelse (${verification === 'CUSTOMER_CONFIRMATION_CLAIMED' ? 'AI-en hevder kunden bekreftet bilen — IKKE menneskelig verifisert' : verification === 'LOOKUP_MATCH' ? 'SVV-treff, IKKE menneskelig verifisert' : 'IKKE verifisert'} — sjekk reg.nr. manuelt og godkjenn i OPS før tilbud).`,
     `Glass: ${GLASS_POSITION_LABELS[glass]}${customerWords ? ` — kundens ord: «${customerWords}»` : ''}.`,
     urgency !== 'UNKNOWN' ? `Hastegrad: ${urgency}.` : '',
     wantsHuman ? 'Kunden ba om å snakke med et menneske.' : '',
@@ -263,19 +325,30 @@ async function submitInquiry(env: Env, b: Record<string, unknown>, ctx?: Executi
   let inquiryId: number | null = null;
   try {
     // Én batch = én transaksjon: sak + voice-kobling + created-event kan
-    // aldri havne i utakt. Eventet leser inquiry_id fra voice_calls fordi
-    // last_insert_rowid() flytter seg ved hver INSERT.
+    // aldri havne i utakt. INSERT-en er betinget av at voice-raden fortsatt
+    // har NØYAKTIG den versjonen vi leste (og ingen sak): et samtidig nytt
+    // oppslag som rakk å committe først gir 0 rader her i stedet for en sak
+    // bekreftet mot feil bil. Koblingen slås opp via client_request_id
+    // (last_insert_rowid() er ubrukelig når INSERT kan gi 0 rader), og
+    // event-id er deterministisk så retries aldri gir to events.
     const results = await db.batch([
       db.prepare(
-        'INSERT INTO beta_inquiries (regnr, navn, kontakt, melding, session_id, vehicle_json, glass_request_json, client_request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      ).bind(call.registration, name, phone, melding, conversationId, vehicleJson, JSON.stringify(glassRequest), `voice:${conversationId}`),
+        'INSERT INTO beta_inquiries (regnr, navn, kontakt, melding, session_id, vehicle_json, glass_request_json, client_request_id) SELECT ?, ?, ?, ?, ?, ?, ?, ? FROM voice_calls WHERE conversation_id = ? AND version = ? AND inquiry_id IS NULL',
+      ).bind(call.registration, name, phone, melding, conversationId, vehicleJson, JSON.stringify(glassRequest), `voice:${conversationId}`, conversationId, call.version),
       db.prepare(
-        'UPDATE voice_calls SET inquiry_id = last_insert_rowid(), verification_status = ?, vehicle_confirmed = ?, updated_at = ? WHERE conversation_id = ? AND inquiry_id IS NULL',
-      ).bind(verification, vehicleConfirmed ? 1 : 0, now, conversationId),
+        'UPDATE voice_calls SET inquiry_id = (SELECT id FROM beta_inquiries WHERE client_request_id = ?), verification_status = ?, vehicle_confirmed = ?, updated_at = ? WHERE conversation_id = ? AND version = ? AND inquiry_id IS NULL AND EXISTS (SELECT 1 FROM beta_inquiries WHERE client_request_id = ?)',
+      ).bind(`voice:${conversationId}`, verification, vehicleConfirmed ? 1 : 0, now, conversationId, call.version, `voice:${conversationId}`),
       db.prepare(
-        "INSERT INTO beta_inquiry_events (event_id, inquiry_id, event_type, previous_status, status, note, created_at, created_by, meta_json) SELECT ?, inquiry_id, 'created', NULL, 'NEW', ?, ?, 'telefon', ? FROM voice_calls WHERE conversation_id = ? AND inquiry_id IS NOT NULL",
-      ).bind(`created-${crypto.randomUUID()}`, melding, now, JSON.stringify({ source: 'telefon', verification_status: verification }), conversationId),
+        "INSERT OR IGNORE INTO beta_inquiry_events (event_id, inquiry_id, event_type, previous_status, status, note, created_at, created_by, meta_json) SELECT ?, inquiry_id, 'created', NULL, 'NEW', ?, ?, 'telefon', ? FROM voice_calls WHERE conversation_id = ? AND inquiry_id IS NOT NULL",
+      ).bind(`created-voice:${conversationId}`, melding, now, JSON.stringify({ source: 'telefon', verification_status: verification }), conversationId),
     ]);
+    if (Number(results[0]?.meta?.changes ?? 0) !== 1) {
+      const winner = await getCall(db, conversationId);
+      if (winner?.inquiry_id) {
+        return json({ status: 'ALREADY_CREATED', inquiry_id: winner.inquiry_id, verification_status: winner.verification_status ?? 'UNVERIFIED' });
+      }
+      return json({ status: 'STALE_LOOKUP' }, 409);
+    }
     inquiryId = Number(results[0]?.meta?.last_row_id ?? 0) || null;
   } catch {
     // Sannsynligst client_request_id-kollisjon fra en samtidig retry:
@@ -307,8 +380,9 @@ export async function handleVoiceRoute(request: Request, env: Env, ctx?: Executi
   if (!(await secretMatches(request.headers.get('x-voice-tool-secret'), env.VOICE_TOOL_SECRET))) {
     return json({ status: 'UNAUTHORISED' }, 401);
   }
-  const b = await readBody(request);
-  if (!b) return json({ status: 'INVALID_JSON' }, 400);
+  const parsed = await readBody(request);
+  if (!parsed.ok) return json({ status: parsed.error }, parsed.status);
+  const b = parsed.body;
   const path = new URL(request.url).pathname;
   try {
     if (path === '/api/voice/lookup-registration') return await lookupRegistration(env, b);
@@ -336,7 +410,9 @@ export function telefonInfo(glassRequestJson: string | null | undefined): {
     const position = typeof g.position === 'string' ? g.position : 'UNKNOWN';
     return {
       source: 'telefon',
-      verification_status: v.status === 'VERIFIED' ? 'VERIFIED' : 'UNVERIFIED',
+      // Intake-snapshot fra AI-en: HUMAN_VERIFIED (eller gammel VERIFIED)
+      // her er aldri gyldig — menneskelig godkjenning bor i voice_calls.
+      verification_status: v.status === 'CUSTOMER_CONFIRMATION_CLAIMED' || v.status === 'LOOKUP_MATCH' ? v.status : 'UNVERIFIED',
       lookup_status: typeof v.lookup_status === 'string' ? v.lookup_status : null,
       glass_position: position,
       glass_label: isGlassPosition(position) ? GLASS_POSITION_LABELS[position] : null,
@@ -346,37 +422,140 @@ export function telefonInfo(glassRequestJson: string | null | undefined): {
   } catch { return null; }
 }
 
+export interface VoiceOfferState {
+  source: 'telefon';
+  verification_status: string;
+  lookup_status: string | null;
+  blocked: boolean;
+  block_reason: string | null;
+  human_approved_by: string | null;
+  human_approved_at: number | null;
+  human_approval_reason: string | null;
+}
+
+type InquirySource =
+  | { kind: 'web' }
+  | { kind: 'telefon'; regnr: string | null }
+  | { kind: 'blocked'; error: string };
+
+/** Kilden avgjøres av beta_inquiries.glass_request_json FØR voice_calls
+ *  røres: web-saker (også i miljøer uten 0047) er helt uendret, mens en
+ *  telefonsak aldri kan bli «web» fordi voice-raden/tabellen mangler.
+ *  Uleselig glass_request_json eller DB-feil = blokkert (fail closed). */
+async function inquirySource(db: D1Database, inquiryId: number): Promise<InquirySource> {
+  let row: { regnr: string | null; glass_request_json: string | null } | null;
+  try {
+    row = await db.prepare('SELECT regnr, glass_request_json FROM beta_inquiries WHERE id = ?')
+      .bind(inquiryId).first<{ regnr: string | null; glass_request_json: string | null }>();
+  } catch { return { kind: 'blocked', error: 'TELEFON_VERIFISERING_UTILGJENGELIG' }; }
+  if (!row) return { kind: 'blocked', error: 'SAK_IKKE_FUNNET' };
+  if (!row.glass_request_json) return { kind: 'web' };
+  try {
+    const g = JSON.parse(row.glass_request_json) as Record<string, unknown>;
+    return g.source === 'telefon' ? { kind: 'telefon', regnr: row.regnr } : { kind: 'web' };
+  } catch { return { kind: 'blocked', error: 'UGYLDIG_SAKSDATA' }; }
+}
+
+const blockedState = (reason: string, status = 'UNVERIFIED', lookup: string | null = null): VoiceOfferState => ({
+  source: 'telefon', verification_status: status, lookup_status: lookup, blocked: true,
+  block_reason: reason, human_approved_by: null, human_approved_at: null, human_approval_reason: null,
+});
+
+/** Autoritativ telefonstatus for OPS (null = ikke telefonsak). */
+export async function getVoiceOfferState(db: D1Database, inquiryId: number): Promise<VoiceOfferState | null> {
+  const src = await inquirySource(db, inquiryId);
+  if (src.kind === 'web') return null;
+  if (src.kind === 'blocked') return blockedState(src.error);
+  let call: VoiceCallRow | null;
+  try {
+    call = await db.prepare(
+      'SELECT conversation_id, registration, lookup_id, lookup_status, vehicle_json, version, verification_status, inquiry_id, submit_attempts, human_approved_by, human_approved_at, human_approval_reason FROM voice_calls WHERE inquiry_id = ?',
+    ).bind(inquiryId).first<VoiceCallRow>();
+  } catch { return blockedState('TELEFON_VERIFISERING_UTILGJENGELIG'); }
+  if (!call) return blockedState('TELEFON_VERIFISERING_MANGLER');
+  const status = call.verification_status ?? 'UNVERIFIED';
+  const documented = status === 'HUMAN_VERIFIED' && !!call.human_approved_by
+    && !!call.human_approved_at && (call.human_approval_reason ?? '').length >= 10;
+  if (!documented) {
+    return { ...blockedState(status === 'HUMAN_VERIFIED' ? 'TELEFON_VERIFISERING_MANGLER' : 'TELEFON_MANGLER_MENNESKELIG_GODKJENNING', status, call.lookup_status) };
+  }
+  return {
+    source: 'telefon', verification_status: status, lookup_status: call.lookup_status,
+    blocked: false, block_reason: null, human_approved_by: call.human_approved_by,
+    human_approved_at: call.human_approved_at, human_approval_reason: call.human_approval_reason,
+  };
+}
+
 /**
- * Den reelle sperren, der tilbud opprettes: en telefonsak som ikke er
- * VERIFIED får ikke manuell tilbudsopprettelse uten eksplisitt menneskelig
- * overstyring med begrunnelse. Begrunnelsen legges i details_json på den
- * eksisterende OFFER_CREATED-auditraden (0041-CHECK har ingen egen action,
- * og audit er append-only). Smalt avgrenset: ingen voice_calls-rad — eller
- * ingen tabell ennå, som betyr at ingen telefonsaker kan finnes — er
- * uendret eksisterende flyt.
+ * Den reelle sperren, der tilbud opprettes. Eierregel: ALLE telefonsaker
+ * krever dokumentert menneskelig OPS-godkjenning før tilbud — også
+ * SVV-treff med påstått kundebekreftelse. Fail closed: DB-feil, manglende
+ * voice-rad eller udokumentert status blokkerer. Web-saker er uendret.
+ * Ingen overstyringsparameter her: godkjenning er en egen autentisert
+ * handling (approveVoiceInquiry), ikke et felt AI-en eller et tilbudskall
+ * kan snike med.
  */
 export async function checkVoiceOfferGate(
   db: D1Database,
   inquiryId: number,
-  overrideReason: unknown,
 ): Promise<{ allowed: true; auditDetails: Record<string, unknown> } | { allowed: false; error: string }> {
-  let call: { verification_status: string | null; lookup_status: string | null } | null = null;
-  try {
-    call = await db.prepare(
-      'SELECT verification_status, lookup_status FROM voice_calls WHERE inquiry_id = ?',
-    ).bind(inquiryId).first<{ verification_status: string | null; lookup_status: string | null }>();
-  } catch { return { allowed: true, auditDetails: {} }; }
-  if (!call || call.verification_status === 'VERIFIED') return { allowed: true, auditDetails: {} };
-  const reason = typeof overrideReason === 'string' ? overrideReason.trim() : '';
-  if (reason.length < 10 || reason.length > 500) {
-    return { allowed: false, error: 'TELEFON_IKKE_VERIFISERT' };
-  }
+  const state = await getVoiceOfferState(db, inquiryId);
+  if (!state) return { allowed: true, auditDetails: {} };
+  if (state.blocked) return { allowed: false, error: state.block_reason ?? 'TELEFON_MANGLER_MENNESKELIG_GODKJENNING' };
   return {
     allowed: true,
     auditDetails: {
-      voice_unverified_override: true,
-      override_reason: reason,
-      lookup_status: call.lookup_status,
+      voice_human_approval: {
+        approved_by: state.human_approved_by,
+        approved_at: state.human_approved_at,
+        reason: state.human_approval_reason,
+        lookup_status: state.lookup_status,
+      },
     },
   };
+}
+
+/**
+ * Eneste vei til HUMAN_VERIFIED. Kalles KUN fra den autentiserte OPS-ruten
+ * (src/ops-manual-routes.ts), som setter actorEmail fra verifisert ansatt —
+ * aldri fra request-body og aldri fra AI-verktøyene. Krever eksplisitt
+ * manuell reg.nr.-sjekk + begrunnelse; ansatt/tid/begrunnelse lagres på
+ * voice-raden og som tidslinje-event i samme transaksjon, og gjentas i
+ * OFFER_CREATED-audit når tilbudet opprettes. Manglende voice-rad på en
+ * telefonsak kan reddes her av et menneske (egen ops-rad), aldri automatisk.
+ */
+export async function approveVoiceInquiry(
+  db: D1Database,
+  inquiryId: number,
+  input: { actorEmail: string; manualRegistrationCheckConfirmed: unknown; reason: unknown; now?: number },
+): Promise<{ ok: true; state: VoiceOfferState } | { ok: false; error: string }> {
+  const actor = typeof input.actorEmail === 'string' ? input.actorEmail.trim() : '';
+  const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+  if (!actor) return { ok: false, error: 'ANSATT_MANGLER' };
+  if (input.manualRegistrationCheckConfirmed !== true) return { ok: false, error: 'MANUELL_REGNR_SJEKK_PAKREVD' };
+  if (reason.length < 10 || reason.length > 500) return { ok: false, error: 'BEGRUNNELSE_PAKREVD' };
+  const src = await inquirySource(db, inquiryId);
+  if (src.kind === 'web') return { ok: false, error: 'IKKE_TELEFONSAK' };
+  if (src.kind === 'blocked') return { ok: false, error: src.error };
+  const existing = await getVoiceOfferState(db, inquiryId);
+  if (existing && !existing.blocked) return { ok: true, state: existing };
+  if (existing?.block_reason === 'TELEFON_VERIFISERING_UTILGJENGELIG') return { ok: false, error: existing.block_reason };
+  const now = input.now ?? Date.now();
+  try {
+    await db.batch([
+      // Redningsrad bare hvis ingen voice-rad finnes (inquiry_id er UNIQUE).
+      db.prepare(
+        'INSERT OR IGNORE INTO voice_calls (conversation_id, registration, version, verification_status, inquiry_id, created_at, updated_at) VALUES (?, ?, 0, ?, ?, ?, ?)',
+      ).bind(`ops-approval-${inquiryId}`, src.regnr, 'UNVERIFIED', inquiryId, now, now),
+      db.prepare(
+        "UPDATE voice_calls SET verification_status = 'HUMAN_VERIFIED', human_approved_by = ?, human_approved_at = ?, human_approval_reason = ?, updated_at = ? WHERE inquiry_id = ? AND (verification_status IS NOT 'HUMAN_VERIFIED' OR human_approved_by IS NULL OR human_approved_at IS NULL OR human_approval_reason IS NULL OR length(human_approval_reason) < 10)",
+      ).bind(actor, now, reason, now, inquiryId),
+      db.prepare(
+        "INSERT OR IGNORE INTO beta_inquiry_events (event_id, inquiry_id, event_type, previous_status, status, note, created_at, created_by, meta_json) SELECT ?, inquiry_id, 'note', NULL, NULL, ?, ?, ?, ? FROM voice_calls WHERE inquiry_id = ? AND human_approved_by = ? AND human_approved_at = ?",
+      ).bind(`voice-human-approval:${inquiryId}`, `Telefonsak manuelt godkjent etter reg.nr.-sjekk: ${reason}`, now, actor,
+        JSON.stringify({ voice_human_approval: true, manual_registration_check: true, reason }), inquiryId, actor, now),
+    ]);
+  } catch { return { ok: false, error: 'TELEFON_VERIFISERING_UTILGJENGELIG' }; }
+  const state = await getVoiceOfferState(db, inquiryId);
+  return state && !state.blocked ? { ok: true, state } : { ok: false, error: state?.block_reason ?? 'TELEFON_VERIFISERING_MANGLER' };
 }
