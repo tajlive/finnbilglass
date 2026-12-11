@@ -1,0 +1,35 @@
+-- PROPOSAL ONLY. NEVER applied by a deploy or Wrangler automatically.
+-- Telefon-backend fase 1 (docs/telefon-backend.md): én liten tilstandstabell
+-- for taleagentens to verktøy, oppå eksisterende beta_inquiries/OPS.
+--
+-- Bevisst IKKE gjenbruk av voice_sessions/voice_drafts (0029/0030): de har
+-- ingen conversation-id, versjon, oppslagsstatus eller inquiry-kobling, og
+-- `confirmed` der er én boolsk — akkurat den usikre modellen vi ikke vil ha.
+-- De gamle tabellene røres ikke. Ingen historiske rader endres noe sted.
+--
+-- VIN lagres aldri her: vehicle_json er kun {make, model, year} fra SVV.
+-- Nummer 0047: 0040-0046 er OPS-forslagene i samme mappe; filen ligger i
+-- proposed/ fordi wrangler kun skanner migrations/ på toppnivå.
+-- Anvendelse krever egen godkjenning, verifisert database og kontrollpunkter
+-- som for 0040/0041/0044 (migrations/release/README.md).
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS voice_calls (
+  conversation_id TEXT PRIMARY KEY,
+  registration TEXT,
+  lookup_id TEXT,
+  lookup_status TEXT CHECK (
+    lookup_status IS NULL OR lookup_status IN
+      ('MATCH','NO_MATCH','AMBIGUOUS','ERROR','MANUAL_FORMAT')
+  ),
+  vehicle_json TEXT,
+  version INTEGER NOT NULL DEFAULT 0 CHECK (version >= 0),
+  vehicle_confirmed INTEGER NOT NULL DEFAULT 0 CHECK (vehicle_confirmed IN (0,1)),
+  verification_status TEXT CHECK (
+    verification_status IS NULL OR verification_status IN ('VERIFIED','UNVERIFIED')
+  ),
+  inquiry_id INTEGER UNIQUE REFERENCES beta_inquiries(id),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_voice_calls_inquiry ON voice_calls(inquiry_id);

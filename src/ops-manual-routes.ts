@@ -7,6 +7,7 @@ import { recogniseInvitedStaff } from './ops-staff';
 import { recordCustomerAcceptance, createOrderFromAcceptedOffer, recordPortalPaymentLink } from './ops-manual-order';
 import { sendQueuedOffer, reconcileOfferSend, type OfferForSend } from './ops-offer-outbox';
 import { validateManualOfferPayload } from './ops-offer-validation';
+import { checkVoiceOfferGate } from './voice';
 
 type Row = Record<string, unknown>;
 const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json;charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
@@ -40,14 +41,18 @@ export async function handleOpsManualRoute(request:Request,env:Env):Promise<Resp
     if(!validated.ok)return json({ok:false,error:'TILBUDSFELT_UGYLDIG',field:validated.field,message:validated.message},400);
     const {sku,evidence,total,delivery,equipment}=validated;
     const inquiry=await env.FINNBILGLASS_DB.prepare('SELECT id FROM beta_inquiries WHERE id=?').bind(inquiryId).first();if(!inquiry)return json({ok:false,error:'SAK_IKKE_FUNNET'},404);
+    // Telefonsak uten verifisert bil: ingen tilbudsopprettelse uten eksplisitt
+    // overstyring med begrunnelse (src/voice.ts). Ikke-telefon er uendret.
+    const voiceGate=await checkVoiceOfferGate(env.FINNBILGLASS_DB,inquiryId,payload.unverifiedVoiceOverrideReason);
+    if(!voiceGate.allowed)return json({ok:false,error:voiceGate.error,message:'Telefonsaken er ikke verifisert. Sjekk reg.nr. manuelt, eller overstyr med unverifiedVoiceOverrideReason (minst 10 tegn).'},409);
     const offerId=id(),now=Date.now();
     try{
       const version=await env.FINNBILGLASS_DB.prepare('SELECT COALESCE(MAX(version),0)+1 AS version FROM ops_manual_offers WHERE inquiry_id=?').bind(inquiryId).first<{version:number}>();
       const createOffer=env.FINNBILGLASS_DB.prepare("INSERT INTO ops_manual_offers(offer_id,inquiry_id,version,sku,fitment_evidence_ref,equipment_json,total_minor,currency,delivery_note,status,created_by,created_at) VALUES(?,?,?,?,?,?,?,'NOK',?,'DRAFT',?,?)").bind(offerId,inquiryId,version?.version||1,sku,evidence,equipment,total,delivery,staff.email,now);
       const audit=env.FINNBILGLASS_DB.prepare(
         "INSERT INTO ops_staff_activity(event_id,actor_email,action,subject_type,subject_id,created_at,details_json) " +
-        "SELECT ?,?,'OFFER_CREATED','OFFER',?,?,'{}' WHERE changes() = 1"
-      ).bind('audit-offer-created-'+offerId,staff.email,offerId,now);
+        "SELECT ?,?,'OFFER_CREATED','OFFER',?,?,? WHERE changes() = 1"
+      ).bind('audit-offer-created-'+offerId,staff.email,offerId,now,JSON.stringify(voiceGate.auditDetails));
       await env.FINNBILGLASS_DB.batch([createOffer,audit]);
       return json({ok:true,offerId,version:version?.version||1,status:'DRAFT'},201);
     }catch{return json({ok:false,error:'TILBUD_KUNNE_IKKE_LAGRES'},503)}
